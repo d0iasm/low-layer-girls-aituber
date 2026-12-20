@@ -1,0 +1,31 @@
+{
+  "name": "aituber",
+  "version": "1.0.0",
+  "description": "Minimal Discord voice receive logger bot",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/index.js",
+    "dev": "tsc && node dist/index.js",
+    "test": "tsc && node --test dist/*.test.js"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "@google/genai": "^3.12.0",
+    "@noble/ciphers": "^2.5.0",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "opusscript": "^0.0.8",
+    "prism-media": "^1.3.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

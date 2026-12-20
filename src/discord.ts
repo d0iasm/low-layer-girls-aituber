@@ -1,0 +1,773 @@
+import { readFileSync } from "node:fs";
+import {
+  VoiceConnectionStatus,
+  entersState,
+  joinVoiceChannel,
+  type VoiceConnection,
+} from "@discordjs/voice";
+import {
+  Client,
+  Events,
+  GatewayIntentBits,
+  GuildMember,
+  MessageFlags,
+  PermissionFlagsBits,
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  type ChatInputCommandInteraction,
+  type Guild,
+  type GuildBasedChannel,
+  type VoiceBasedChannel,
+} from "discord.js";
+import { createDiscordChatLogger } from "./chatLogger.js";
+import { redactConfigValues, type AppConfig } from "./config.js";
+import {
+  createConversationResponder,
+  createGeminiReplyGenerator,
+  isSubstantiveUtterance,
+  type ConversationResponder,
+} from "./responder.js";
+import {
+  createDiscordAudioPlayback,
+  createGeminiSpeechSynthesizer,
+  createVoiceSpeaker,
+  type VoiceSpeaker,
+} from "./speaker.js";
+import { createGeminiTranscriber } from "./transcriber.js";
+import { createVoiceFloorDetector } from "./voiceFloor.js";
+import { attachVoiceLogger, formatLogLine, type VoiceLoggerHandle } from "./voiceLogger.js";
+
+const VOICE_READY_TIMEOUT_MS = 15_000;
+const VOICE_RECONNECT_TIMEOUT_MS = 5_000;
+const AUTO_JOIN_RETRY_COOLDOWN_MS = 10_000;
+const SHUTDOWN_LEAVE_FLUSH_MS = 150;
+const SHUTDOWN_LOG_FLUSH_MS = 500;
+const MAX_IN_FLIGHT_TRANSCRIPTIONS = 8;
+
+export interface VoiceChannelCandidate {
+  id: string;
+  position: number;
+  joinable: boolean;
+  isAfk: boolean;
+  humanCount: number;
+}
+
+export function selectAutoJoinChannelId(
+  candidates: readonly VoiceChannelCandidate[],
+  preferredChannelId: string | undefined,
+  pausedChannelId: string | null,
+): string | null {
+  const eligible = candidates.filter((channel) => {
+    if (!channel.joinable || channel.humanCount <= 0 || channel.id === pausedChannelId) {
+      return false;
+    }
+    if (preferredChannelId) {
+      return channel.id === preferredChannelId;
+    }
+    return !channel.isAfk;
+  });
+  if (eligible.length === 0) {
+    return null;
+  }
+  eligible.sort(
+    (a, b) => b.humanCount - a.humanCount || a.position - b.position || a.id.localeCompare(b.id),
+  );
+  return eligible[0]!.id;
+}
+
+function countHumansInChannel(guild: Guild, channelId: string, botUserId: string | undefined): number {
+  let count = 0;
+  for (const state of guild.voiceStates.cache.values()) {
+    if (state.channelId !== channelId || state.id === botUserId) {
+      continue;
+    }
+    if (state.member?.user.bot === true) {
+      continue;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function findAutoJoinChannel(
+  guild: Guild,
+  botUserId: string | undefined,
+  preferredChannelId: string | undefined,
+  pausedChannelId: string | null,
+): VoiceBasedChannel | null {
+  const candidates: VoiceChannelCandidate[] = [];
+  for (const channel of guild.channels.cache.values()) {
+    if (!channel.isVoiceBased()) {
+      continue;
+    }
+    candidates.push({
+      id: channel.id,
+      position: channel.rawPosition,
+      joinable: channel.joinable,
+      isAfk: channel.id === guild.afkChannelId,
+      humanCount: countHumansInChannel(guild, channel.id, botUserId),
+    });
+  }
+  const selectedId = selectAutoJoinChannelId(candidates, preferredChannelId, pausedChannelId);
+  if (!selectedId) {
+    return null;
+  }
+  const selected = guild.channels.cache.get(selectedId);
+  return selected?.isVoiceBased() ? selected : null;
+}
+
+interface ActiveVoiceSession {
+  guildId: string;
+  channelId: string;
+  channelName: string;
+  connection: VoiceConnection;
+  logger: VoiceLoggerHandle;
+  responder: ConversationResponder;
+  speaker: VoiceSpeaker;
+  stopFloor: () => void;
+  disposePlayback: () => void;
+  abortController: AbortController;
+}
+
+export interface BotHandle {
+  shutdown(): Promise<void>;
+}
+
+const commandDefinitions = [
+  new SlashCommandBuilder()
+    .setName("join")
+    .setDescription("参加中のボイスチャンネルに入り、音声受信ログを出力します"),
+  new SlashCommandBuilder()
+    .setName("leave")
+    .setDescription("ボイスチャンネルから退出して音声受信ログを終了します"),
+].map((command) => command.toJSON());
+
+function createLogger(
+  config: AppConfig,
+  onLine?: (tag: string, formattedLine: string) => void,
+): (tag: string, message: string) => void {
+  return (tag: string, message: string): void => {
+    const line = formatLogLine(tag, redactConfigValues(message, config));
+    console.log(line);
+    onLine?.(tag, line);
+  };
+}
+
+function isDiscordPermissionError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return false;
+  }
+  return error.code === 50001 || error.code === 50013;
+}
+
+function shouldPrintVoiceDebug(message: string, debugVoice: boolean): boolean {
+  if (debugVoice) {
+    return true;
+  }
+  return (
+    message.includes("Failed to decrypt") ||
+    message.includes("errored") ||
+    message.includes("Session upgraded") ||
+    message.includes("Session downgraded")
+  );
+}
+
+async function registerGuildCommands(
+  config: AppConfig,
+  log: (tag: string, message: string) => void,
+): Promise<void> {
+  const rest = new REST({ version: "10" }).setToken(config.discordToken);
+  await rest.put(Routes.applicationGuildCommands(config.discordClientId, config.discordGuildId), {
+    body: commandDefinitions,
+  });
+  log("BOT", "registered /join and /leave for configured guild");
+}
+
+function readRequiredPromptFile(promptPath: string, label: string): string {
+  const content = readFileSync(promptPath, "utf8").trim();
+  if (content === "") {
+    throw new Error(`${label} file "${promptPath}" is empty.`);
+  }
+  return content;
+}
+
+export function loadSystemPrompt(characterPromptPath: string, replyPromptPath: string): string {
+  const character = readRequiredPromptFile(characterPromptPath, "Character prompt");
+  const system = readRequiredPromptFile(replyPromptPath, "System prompt");
+  return `${character}\n\n${system}`;
+}
+
+export async function startBot(config: AppConfig): Promise<BotHandle> {
+  let configuredLogChannel: GuildBasedChannel | null = null;
+  let lastVoiceLogChannel: VoiceBasedChannel | null = null;
+  let lastSendChannelId: string | null = null;
+  const disabledLogChannelIds = new Set<string>();
+
+  const logLocalWarn = (message: string): void => {
+    console.log(formatLogLine("WARN", redactConfigValues(message, config)));
+  };
+
+  const resolveLogChannel = () => {
+    const candidate = config.discordLogChannelId ? configuredLogChannel : lastVoiceLogChannel;
+    if (!candidate || disabledLogChannelIds.has(candidate.id) || !candidate.isSendable()) {
+      return null;
+    }
+    const permissions = candidate.guild.members.me?.permissionsIn(candidate);
+    if (
+      permissions &&
+      !permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])
+    ) {
+      disabledLogChannelIds.add(candidate.id);
+      logLocalWarn(
+        `missing ViewChannel/SendMessages permission for Discord chat log channel="${candidate.name}" (${candidate.id})`,
+      );
+      return null;
+    }
+    return candidate;
+  };
+
+  const chatLogger = createDiscordChatLogger({
+    canSend: () => resolveLogChannel() !== null,
+    send: async (content) => {
+      const target = resolveLogChannel();
+      if (!target) {
+        return;
+      }
+      lastSendChannelId = target.id;
+      await target.send({ content, allowedMentions: { parse: [] } });
+    },
+    onError: (error) => {
+      if (lastSendChannelId && isDiscordPermissionError(error)) {
+        disabledLogChannelIds.add(lastSendChannelId);
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      logLocalWarn(`failed to post log to Discord chat: ${message}`);
+    },
+  });
+
+  const log = createLogger(config, (tag, line) => chatLogger.push(tag, line));
+  const systemPrompt = loadSystemPrompt(config.characterPromptPath, config.replyPromptPath);
+  const transcriber = createGeminiTranscriber({
+    apiKey: config.geminiApiKey,
+    model: config.geminiModel,
+    languageCodes: config.geminiLanguageCodes,
+  });
+  const replyGenerator = createGeminiReplyGenerator({
+    apiKey: config.geminiApiKey,
+    model: config.geminiReplyModel,
+    systemPrompt,
+  });
+  const speechSynthesizer = createGeminiSpeechSynthesizer({
+    apiKey: config.geminiApiKey,
+    model: config.geminiTtsModel,
+    voice: config.geminiTtsVoice,
+  });
+  await registerGuildCommands(config, log);
+
+  const client = new Client({
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+  });
+
+  let activeSession: ActiveVoiceSession | null = null;
+  let pendingConnection: VoiceConnection | null = null;
+  let pausedChannelId: string | null = null;
+  let lastAutoJoinFailureAt = 0;
+  let shuttingDown = false;
+
+  const leaveSession = (reason: string): boolean => {
+    const session = activeSession;
+    const pending = pendingConnection;
+    if (!session && !pending) {
+      return false;
+    }
+    pendingConnection = null;
+    if (pending && pending.state.status !== VoiceConnectionStatus.Destroyed) {
+      pending.destroy();
+    }
+    if (!session) {
+      log("VOICE", `cancelled pending join reason=${reason}`);
+      return true;
+    }
+    activeSession = null;
+    session.abortController.abort();
+    session.responder.stop();
+    session.stopFloor();
+    session.speaker.stop();
+    session.disposePlayback();
+    session.logger.stop();
+    if (session.connection.state.status !== VoiceConnectionStatus.Destroyed) {
+      session.connection.destroy();
+    }
+    log("VOICE", `left channel="${session.channelName}" (${session.channelId}) reason=${reason}`);
+    return true;
+  };
+
+  const joinChannel = async (
+    channel: VoiceBasedChannel,
+    reason: string,
+  ): Promise<{ ok: true; canSpeak: boolean } | { ok: false; cancelled: boolean }> => {
+    if (activeSession) {
+      leaveSession("switching-channel");
+    }
+
+    const connection = joinVoiceChannel({
+      channelId: channel.id,
+      guildId: channel.guild.id,
+      adapterCreator: channel.guild.voiceAdapterCreator,
+      selfDeaf: false,
+      selfMute: false,
+      debug: true,
+    });
+    pendingConnection = connection;
+
+    connection.on("debug", (message) => {
+      if (shouldPrintVoiceDebug(message, config.debugVoice)) {
+        log("DEBUG", message);
+      }
+    });
+
+    connection.on("error", (error) => {
+      log("ERROR", `voice connection error: ${error.message}`);
+    });
+
+    try {
+      await entersState(connection, VoiceConnectionStatus.Ready, VOICE_READY_TIMEOUT_MS);
+    } catch (error) {
+      if (pendingConnection === connection) {
+        pendingConnection = null;
+      }
+      if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      log("ERROR", `failed to join channel="${channel.name}" (${channel.id}): ${message}`);
+      return { ok: false, cancelled: false };
+    }
+
+    const becameEmpty =
+      reason.startsWith("auto-") &&
+      countHumansInChannel(channel.guild, channel.id, client.user?.id) === 0;
+    const wasCancelled = shuttingDown || pendingConnection !== connection || becameEmpty;
+    if (pendingConnection === connection) {
+      pendingConnection = null;
+    }
+    if (wasCancelled) {
+      if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      }
+      return { ok: false, cancelled: true };
+    }
+
+    const guild = channel.guild;
+    const abortController = new AbortController();
+    let inFlightTranscriptions = 0;
+
+    const playback = createDiscordAudioPlayback(connection, (error) => {
+      log("ERROR", `audio player error: ${error.message}`);
+    });
+    let interruptSpeaker = (): boolean => false;
+    const floorDetector = createVoiceFloorDetector({
+      quietGapMs: config.voiceQuietGapMs,
+      maxHoldMs: config.voiceHoldMaxMs,
+      bargeInMs: config.voiceBargeInMs,
+      onBargeIn: () => {
+        if (interruptSpeaker()) {
+          log("BARGE", "yielded to speaker");
+        }
+      },
+    });
+    let notifySpeakerIdle = (): void => {};
+    let recordSpokenReply = (_text: string): void => {};
+    const speaker = createVoiceSpeaker({
+      synthesizer: speechSynthesizer,
+      playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
+      waitForFloor: (signal) => floorDetector.waitForQuietFloor(signal),
+      stopPlayback: () => playback.stop(),
+      onStart: (text, durationSeconds) => {
+        floorDetector.setPlaying(true);
+        recordSpokenReply(text);
+        log("REPLY", text);
+        log("SPEAK", `playing ${durationSeconds.toFixed(2)}s audio`);
+      },
+      onPlaybackEnd: () => {
+        floorDetector.setPlaying(false);
+      },
+      onDrop: (text, reason) => {
+        log("DROP", `(${reason}) ${text}`);
+      },
+      onIdle: () => {
+        notifySpeakerIdle();
+      },
+      onError: (error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log("ERROR", `speech playback failed: ${message}`);
+      },
+    });
+    interruptSpeaker = () => speaker.interrupt();
+
+    const responder = createConversationResponder({
+      generator: replyGenerator,
+      debounceMs: config.replyDebounceMs,
+      maxWaitMs: config.replyMaxWaitMs,
+      isSpeakerBusy: () => speaker.isBusy(),
+      getFloorSilenceMs: () => floorDetector.getSilenceMs(),
+      quietGapMs: config.voiceQuietGapMs,
+      onReply: (reply) => {
+        speaker.speak(reply);
+      },
+      onSkip: () => {
+        log("SKIP", "(no reply)");
+      },
+      onError: (error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log("ERROR", `reply generation failed: ${message}`);
+      },
+    });
+    notifySpeakerIdle = () => responder.notifySpeakerIdle();
+    recordSpokenReply = (text) => responder.recordSpokenReply(text);
+
+    const logger = attachVoiceLogger(connection.receiver, {
+      silenceTimeoutMs: config.silenceTimeoutMs,
+      writeLine: (line) => {
+        console.log(redactConfigValues(line, config));
+      },
+      onAudioFrame: (peak, timestampMs) => {
+        floorDetector.recordFrame(peak, timestampMs);
+      },
+      onUtterance: (utterance) => {
+        if (abortController.signal.aborted) {
+          return;
+        }
+        if (inFlightTranscriptions >= MAX_IN_FLIGHT_TRANSCRIPTIONS) {
+          log("WARN", `${utterance.speaker} skipped transcription (too many in-flight requests)`);
+          return;
+        }
+        inFlightTranscriptions += 1;
+        void transcriber
+          .transcribe(utterance.pcm48kMono, abortController.signal)
+          .then((text) => {
+            if (abortController.signal.aborted || text === "") {
+              return;
+            }
+            const started = utterance.startedAt.toISOString().slice(11, 19);
+            log("TEXT", `${utterance.speaker} [${started}Z] ${text}`);
+            if (isSubstantiveUtterance(text)) {
+              speaker.cancelPending();
+            }
+            responder.addUtterance({
+              speakerName: utterance.speakerName,
+              text,
+              timestamp: utterance.startedAt,
+            });
+          })
+          .catch((error: unknown) => {
+            if (abortController.signal.aborted) {
+              return;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            log("ERROR", `${utterance.speaker} transcription failed: ${message}`);
+          })
+          .finally(() => {
+            inFlightTranscriptions -= 1;
+          });
+      },
+      shouldIgnoreUser: (userId) => {
+        if (userId === client.user?.id) {
+          return true;
+        }
+        return guild.members.cache.get(userId)?.user.bot ?? false;
+      },
+      resolveSpeakerName: (userId) => {
+        const mapped = config.speakerMap.get(userId);
+        if (mapped) {
+          return mapped;
+        }
+        const cachedMember = guild.members.cache.get(userId);
+        return cachedMember?.displayName ?? client.users.cache.get(userId)?.username;
+      },
+    });
+
+    activeSession = {
+      guildId: guild.id,
+      channelId: channel.id,
+      channelName: channel.name,
+      connection,
+      logger,
+      responder,
+      speaker,
+      stopFloor: () => floorDetector.stop(),
+      disposePlayback: () => playback.dispose(),
+      abortController,
+    };
+
+    connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      if (activeSession?.connection !== connection) {
+        return;
+      }
+      try {
+        await Promise.race([
+          entersState(connection, VoiceConnectionStatus.Signalling, VOICE_RECONNECT_TIMEOUT_MS),
+          entersState(connection, VoiceConnectionStatus.Connecting, VOICE_RECONNECT_TIMEOUT_MS),
+        ]);
+      } catch {
+        if (activeSession?.connection === connection) {
+          leaveSession("disconnected");
+        }
+      }
+    });
+
+    connection.on(VoiceConnectionStatus.Destroyed, () => {
+      if (activeSession?.connection === connection) {
+        leaveSession("destroyed");
+      }
+    });
+
+    const canSpeak = guild.members.me?.permissionsIn(channel).has(PermissionFlagsBits.Speak) ?? true;
+    if (!canSpeak) {
+      log("WARN", `missing Speak permission in channel="${channel.name}" (${channel.id})`);
+    }
+
+    lastVoiceLogChannel = channel;
+    log("VOICE", `joined channel="${channel.name}" (${channel.id}) reason=${reason}`);
+    if (!config.discordLogChannelId) {
+      chatLogger.notifyReady();
+    }
+    return { ok: true, canSpeak };
+  };
+
+  const tryAutoJoin = async (guild: Guild, reason: string): Promise<void> => {
+    if (shuttingDown || !config.autoJoinVoice || activeSession || pendingConnection) {
+      return;
+    }
+    if (Date.now() - lastAutoJoinFailureAt < AUTO_JOIN_RETRY_COOLDOWN_MS) {
+      return;
+    }
+    const target = findAutoJoinChannel(
+      guild,
+      client.user?.id,
+      config.discordVoiceChannelId,
+      pausedChannelId,
+    );
+    if (!target) {
+      return;
+    }
+    const result = await joinChannel(target, reason);
+    if (!result.ok && !result.cancelled) {
+      lastAutoJoinFailureAt = Date.now();
+    }
+  };
+
+  const handleJoin = async (interaction: ChatInputCommandInteraction): Promise<void> => {
+    if (!interaction.inGuild() || interaction.guildId !== config.discordGuildId) {
+      await interaction.reply({
+        content: "このサーバーは対象外です（DISCORD_GUILD_ID を確認してください）。",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const member =
+      interaction.member instanceof GuildMember
+        ? interaction.member
+        : await interaction.guild?.members.fetch(interaction.user.id);
+    const channel: VoiceBasedChannel | null = member?.voice.channel ?? null;
+    if (!channel) {
+      await interaction.reply({
+        content: "先にボイスチャンネルへ参加してから `/join` を実行してください。",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (activeSession?.channelId === channel.id) {
+      await interaction.reply({
+        content: `すでに「${channel.name}」で受信中です。`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (!channel.joinable) {
+      await interaction.reply({
+        content: `「${channel.name}」へ接続する権限がありません。Bot の「接続」権限を確認してください。`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (pendingConnection) {
+      await interaction.reply({
+        content: "現在ボイスチャンネルへ接続処理中です。少し待ってから再度実行してください。",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    pausedChannelId = null;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const result = await joinChannel(channel, "command");
+    if (!result.ok) {
+      if (!shuttingDown) {
+        await interaction.editReply(
+          result.cancelled
+            ? "接続がキャンセルされました。"
+            : `「${channel.name}」への接続に失敗しました。ターミナルのログを確認してください。`,
+        );
+      }
+      return;
+    }
+
+    await interaction.editReply(
+      result.canSpeak
+        ? `「${channel.name}」に参加しました。文字起こしと返答をターミナルへ出し、音声でも返答します。`
+        : `「${channel.name}」に参加しました。※Bot に「発言」権限がないため、音声が再生されない場合があります。`,
+    );
+  };
+
+  const handleLeave = async (interaction: ChatInputCommandInteraction): Promise<void> => {
+    const currentChannelId = activeSession?.channelId ?? null;
+    const left = leaveSession("command");
+    if (left && currentChannelId) {
+      pausedChannelId = currentChannelId;
+    }
+    await interaction.reply({
+      content: left
+        ? "ボイスチャンネルから退出しました。再度呼ぶ場合は `/join` を実行するか、全員退出後に再入室してください。"
+        : "現在どのボイスチャンネルにも参加していません。",
+      flags: MessageFlags.Ephemeral,
+    });
+  };
+
+  client.once(Events.ClientReady, async (readyClient) => {
+    log("BOT", `logged in as ${readyClient.user.tag}`);
+    const guild = readyClient.guilds.cache.get(config.discordGuildId);
+
+    if (config.discordLogChannelId) {
+      try {
+        const fetched =
+          guild?.channels.cache.get(config.discordLogChannelId) ??
+          (await readyClient.channels.fetch(config.discordLogChannelId));
+        if (
+          fetched &&
+          "guildId" in fetched &&
+          fetched.guildId === config.discordGuildId &&
+          fetched.isSendable()
+        ) {
+          configuredLogChannel = fetched;
+          if (resolveLogChannel()) {
+            chatLogger.notifyReady();
+          }
+        } else {
+          logLocalWarn("DISCORD_LOG_CHANNEL_ID is not a sendable channel in the configured guild");
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logLocalWarn(`failed to resolve DISCORD_LOG_CHANNEL_ID: ${message}`);
+      }
+    }
+
+    if (guild) {
+      void tryAutoJoin(guild, "auto-startup");
+    }
+  });
+
+  client.on(Events.Error, (error) => {
+    log("ERROR", `discord client error: ${error.message}`);
+  });
+
+  client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+    const guild = newState.guild;
+    if (guild.id !== config.discordGuildId) {
+      return;
+    }
+
+    if (pausedChannelId && countHumansInChannel(guild, pausedChannelId, client.user?.id) === 0) {
+      pausedChannelId = null;
+    }
+
+    if (activeSession) {
+      if (newState.id === client.user?.id) {
+        if (!newState.channelId) {
+          pausedChannelId = activeSession.channelId;
+          leaveSession("bot-disconnected");
+          return;
+        }
+        if (newState.channel && newState.channelId !== activeSession.channelId) {
+          activeSession.channelId = newState.channel.id;
+          activeSession.channelName = newState.channel.name;
+          lastVoiceLogChannel = newState.channel;
+          log("VOICE", `moved to channel="${newState.channel.name}" (${newState.channel.id})`);
+          if (!config.discordLogChannelId) {
+            chatLogger.notifyReady();
+          }
+        }
+      }
+
+      const touchedActiveChannel =
+        oldState.channelId === activeSession.channelId ||
+        newState.channelId === activeSession.channelId;
+      if (
+        touchedActiveChannel &&
+        countHumansInChannel(guild, activeSession.channelId, client.user?.id) === 0
+      ) {
+        leaveSession("channel-empty");
+      }
+    }
+
+    const humanJoinedOrMoved =
+      newState.id !== client.user?.id &&
+      newState.member?.user.bot !== true &&
+      newState.channelId !== null &&
+      oldState.channelId !== newState.channelId;
+    if (humanJoinedOrMoved && !activeSession && !pendingConnection) {
+      void tryAutoJoin(guild, "auto-member-join");
+    }
+  });
+
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.isChatInputCommand()) {
+      return;
+    }
+    try {
+      if (interaction.commandName === "join") {
+        await handleJoin(interaction);
+      } else if (interaction.commandName === "leave") {
+        await handleLeave(interaction);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log("ERROR", `command /${interaction.commandName} failed: ${message}`);
+      const replyContent = "コマンドの実行中にエラーが発生しました。ターミナルのログを確認してください。";
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply(replyContent).catch(() => {});
+      } else {
+        await interaction.reply({ content: replyContent, flags: MessageFlags.Ephemeral }).catch(() => {});
+      }
+    }
+  });
+
+  await client.login(config.discordToken);
+
+  return {
+    async shutdown(): Promise<void> {
+      if (shuttingDown) {
+        return;
+      }
+      shuttingDown = true;
+      const hadSession = leaveSession("shutdown");
+      await Promise.all([
+        Promise.race([
+          chatLogger.flush(),
+          new Promise((resolve) => setTimeout(resolve, SHUTDOWN_LOG_FLUSH_MS)),
+        ]),
+        hadSession
+          ? new Promise((resolve) => setTimeout(resolve, SHUTDOWN_LEAVE_FLUSH_MS))
+          : Promise.resolve(),
+      ]);
+      chatLogger.stop();
+      await client.destroy();
+    },
+  };
+}

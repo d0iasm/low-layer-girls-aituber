@@ -1,0 +1,90 @@
+# aituber
+
+Discord ボイスチャンネル内の参加者から音声を受信し、Gemini API で発話ごとに文字起こしして、AI の返答をターミナルの標準出力とボイスチャンネルの音声で返す最小構成の Bot です。
+
+## できること
+
+- **自動参加・自動退出（既定オン）**: 起動時に人がいる VC や、誰かが新しく入った VC へ自動で参加（`selfDeaf: false`, `selfMute: false`）し、人間が 0 人になると自動で退出。別の VC へ全員移動した場合もそのまま追従
+- `/join`・`/leave`: 手動で別の VC へ呼んだり、一時的に退出させたりしたいときだけ利用（`/leave` した VC への自動再参加は、`/join` するか全員が一度退出するまで一時停止）
+- **Discord チャットへの起動ログ出力**: 起動・再起動時のログ（`BOT`）のみを Discord チャットへ投稿（会話の文字起こし・返答・警告などのチャットログはターミナルのみ。メンション無効、秘密情報はマスク済み）。`DISCORD_LOG_CHANNEL_ID` 未設定時は参加中 VC の付属テキストチャットへ送信
+- ユーザーごとに Opus 音声を同時受信し、受信ログ（`START` / `END`）と Gemini API（`gemini-transcribe-1`）による文字起こし（`TEXT`）を標準出力へ記録
+- 無音・極短区間（0.2 秒未満またはピーク 0.01 未満）の自動スキップ、長発話の 30 秒ごとの分割送信
+- 直近 40 発話の履歴と現在の音声状況をもとに、Gemini API（`gemini-3.5-flash-lite`）で返答要否を判断（見送り時は `SKIP`）
+- 返答は固定クールダウンを使わず、先に `gemini-3.8-flash-lite-tts` で音声合成し、20ms PCM フレームの実音量から検出した会話の隙間（既定 450ms 以上の静寂）に 48kHz ステレオ PCM を再生。待機中に一定時間（既定 4.5 秒）隙間が来ない場合や新しい実質的発話（5 文字以上）が来た場合は発言を取り下げ（`DROP`、履歴にも残さない）。再生中に人間が続けて話し始めた場合（既定 700ms 以上）は再生を止めて譲る（`BARGE`）
+
+※Discord の Bot による音声受信は公式サポート対象外（ライブラリ側実装）のため、参加者の同意を得た開発用サーバーで利用してください。また、Gemini API の無料枠は入力音声が Google のサービス改善に利用される場合があります。
+
+## 前提環境
+
+- Node.js 22.12.0 以上
+- npm
+- Gemini API キー（Google AI Studio で発行）
+
+## セットアップ
+
+1. 依存パッケージをインストールします。
+
+```bash
+npm install
+```
+
+2. [Discord Developer Portal](https://discord.com/developers/applications) で Bot を作成し、以下を確認・設定します。
+   - **Bot Token** を取得
+   - **Application ID**（Client ID）を取得
+   - 対象サーバーの **Server ID**（Guild ID）を取得
+   - `OAuth2` → `URL Generator` でスコープ `bot`・`applications.commands`、権限 **チャンネルを見る（View Channels）**・**メッセージを送信（Send Messages）**・**接続（Connect）**・**発言（Speak）** を付与して招待
+   - Privileged Gateway Intent（Message Content など）は不要です
+
+3. `.env.example` を `.env` にコピーして必須の 4 変数を設定します。
+
+```bash
+cp .env.example .env
+```
+
+- 必須: `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`GEMINI_API_KEY`（いずれもログ出力時は自動でマスクされます）
+- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Kore`）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `1000`）、`REPLY_DEBOUNCE_MS`（既定 `600`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`
+
+## 起動と確認
+
+```bash
+npm run dev
+```
+
+1. 起動ログに `registered /join and /leave for configured guild` と `logged in as ...` が出ることを確認します。
+2. 対象サーバーのボイスチャンネルに 1〜2 人で入ると自動で参加します（すでに人がいる状態で起動・再起動した場合も即座に参加します）。
+3. 話し終わるたび（無音 `SILENCE_TIMEOUT_MS` 経過後、または 30 秒ごと）に次のようなログが出ます。
+
+```text
+[2026-12-20T00:00:03.456Z] [START] Aさん (111111111111111111)
+[2026-12-20T00:00:05.890Z] [END  ] Aさん (111111111111111111) duration=1.42s packets=71 opus=4820B pcm=136320B peak=0.312
+[2026-12-20T00:00:06.420Z] [TEXT ] Aさん (111111111111111111) [00:00:03Z] こんにちは、テストです。
+[2026-12-20T00:00:09.010Z] [REPLY] こんにちは！ちゃんと聞こえてますよ。
+[2026-12-20T00:00:09.780Z] [SPEAK] playing 2.10s audio
+```
+
+- 音声は 48kHz から 16kHz モノラル WAV に変換し、サーバー側保存なし（`store: false`）で送信します。ローカルへの音声ファイル保存は行いません。
+- Bot 自身の音声がマイクへ回り込んでループしないよう、ヘッドホン・イヤホンの利用を推奨します。
+- AI の名前・人格・口調・プロフィールは `prompts/character.md`、返答判断や出力形式のルールは `prompts/system.md` を編集して再起動すると反映されます。
+- 暗号化（DAVE）周りの詳細を見たい場合は `.env` に `DEBUG_VOICE=true` を設定してください。
+
+## コマンド
+
+- `npm run dev`: TypeScript をビルドして起動
+- `npm run build`: `dist/` へビルド
+- `npm start`: ビルド済みの `dist/index.js` を起動
+- `npm run typecheck`: 型チェックのみ実行
+- `npm test`: ビルド後にテストを実行
+
+## 構成
+
+- `src/index.ts`: エントリポイントと終了シグナル処理
+- `src/config.ts`: 環境変数の読み込み・検証・秘密情報マスキング
+- `src/discord.ts`: スラッシュコマンド登録、VC の自動参加・追従・自動退出、文字起こし・返答・再生呼び出し
+- `src/chatLogger.ts`: Discord チャット向けログのフィルタリング・バッチ送信・文字数分割
+- `src/voiceLogger.ts`: ユーザー別 Opus 受信、デコード、発話切り出し、ログ整形
+- `src/transcriber.ts`: 16kHz WAV 変換と Gemini Interactions API による文字起こし
+- `src/responder.ts`: 直近履歴の時系列管理、デバウンス＋最大待ち時間制御、Gemini Interactions API による返答生成
+- `src/voiceFloor.ts`: 20ms PCM 音量からのリアルタイム発話・隙間検出、バージイン判定
+- `src/speaker.ts`: Gemini Interactions API による音声合成、48kHz ステレオ PCM 変換、隙間待ち・取り下げ・割り込み停止付き再生
+- `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
+- `prompts/system.md`: 返答判断・出力形式などのシステムプロンプト

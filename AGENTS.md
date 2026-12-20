@@ -1,0 +1,45 @@
+# AGENTS.md
+
+Discord ボイスチャンネルで2人の人間と会話する AI を段階的に作るプロジェクトです。
+現在は音声を受信して Gemini API（`gemini-transcribe-1`）で発話ごとに文字起こしし、`gemini-3.5-flash-lite` で返答要否を判断して `gemini-3.8-flash-lite-tts` で事前音声合成し、20ms PCM 音量から検出した会話の隙間に VC へ再生（同時発話時は待機・取り下げ・バージイン停止）する段階まで実装しています。
+
+## 主要ファイル
+
+- `src/index.ts`: 起動と `SIGINT` / `SIGTERM` の終了処理
+- `src/config.ts`: 環境変数の読み込み・検証・秘密情報マスキング
+- `src/discord.ts`: `/join`・`/leave` 登録、単一 VC セッション管理、起動時・入室時の自動参加と自動退出、文字起こし・返答・再生実行
+- `src/chatLogger.ts`: Discord チャット向け起動ログ（`BOT` のみ）のフィルタリング、1.2 秒バッチ送信、2000 文字分割
+- `src/voiceLogger.ts`: ユーザー別 Opus 受信、`prism-media`（`opusscript`）によるデコード、発話切り出し（無音スキップ・30 秒分割）、ログ整形
+- `src/transcriber.ts`: 48kHz→16kHz PCM ダウンサンプリング、WAV 化、Gemini Interactions API 呼び出し
+- `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、Gemini Interactions API による返答生成（`NO_REPLY` 対応）
+- `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
+- `src/speaker.ts`: Gemini Interactions API による TTS 合成、WAV/PCM 解析・48kHz ステレオ変換、事前合成・隙間待ち・取り下げ・割り込み停止付き Discord `AudioPlayer` 再生
+- `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
+- `prompts/system.md`: AI の返答判断・出力形式プロンプト
+- `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
+
+## 検証コマンド
+
+- 型チェック: `npm run typecheck`
+- ビルド: `npm run build`
+- テスト: `npm test`
+
+## 実装ルール
+
+- TypeScript（ESM / `NodeNext`）で書き、相対 import には `.js` 拡張子を付ける。
+- ビルド・実行は `tsc` と `node` を使う（`esbuild` のような install script 必須のランナーを安易に追加しない）。
+- `@discordjs/voice` の暗号化（XChaCha20-Poly1305）は ESM で動作する `@noble/ciphers` を使う。DAVE（`@snazzah/davey`）は `@discordjs/voice` の依存に任せる。
+- VC 参加時は必ず `selfDeaf: false` を維持し、受信ストリームとデコーダの `error` リスナーおよび `destroy()` 漏れを防ぐ。
+- `gemini-transcribe-1` は `generateContent` ではなく `@google/genai` の Interactions API（`v1beta`、`store: false`）で呼び出す。
+- ログやエラー出力は `redactConfigValues` を通し、`DISCORD_TOKEN`・`DISCORD_CLIENT_ID`・`DISCORD_GUILD_ID`・`DISCORD_VOICE_CHANNEL_ID`・`DISCORD_LOG_CHANNEL_ID`・`GEMINI_API_KEY` を出さない。
+- AI のキャラクター設定は `prompts/character.md`、返答判断ルールは `prompts/system.md` に置き、このファイルには書かない。
+
+## 禁止事項
+
+- `.env` や秘密情報（トークン・API キー）を読み取って出力・コミットしない。
+- 同意のないサーバーや人間アカウントの自動化（セルフボット）を前提にしない。
+
+## 完了条件
+
+- 変更後は `npm run typecheck` と `npm test` を実行して通す。
+- 環境変数やコマンドを変えたら `README.md` と `.env.example` も更新する。

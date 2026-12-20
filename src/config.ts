@@ -1,0 +1,235 @@
+import {
+  DEFAULT_GEMINI_REPLY_MODEL,
+  DEFAULT_REPLY_DEBOUNCE_MS,
+  DEFAULT_REPLY_MAX_WAIT_MS,
+  DEFAULT_REPLY_PROMPT_PATH,
+} from "./responder.js";
+import { DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_VOICE } from "./speaker.js";
+import { DEFAULT_GEMINI_LANGUAGE_CODES, DEFAULT_GEMINI_MODEL } from "./transcriber.js";
+import {
+  DEFAULT_VOICE_BARGE_IN_MS,
+  DEFAULT_VOICE_HOLD_MAX_MS,
+  DEFAULT_VOICE_QUIET_GAP_MS,
+} from "./voiceFloor.js";
+
+export interface AppConfig {
+  discordToken: string;
+  discordClientId: string;
+  discordGuildId: string;
+  discordVoiceChannelId: string | undefined;
+  discordLogChannelId: string | undefined;
+  autoJoinVoice: boolean;
+  geminiApiKey: string;
+  geminiModel: string;
+  geminiReplyModel: string;
+  geminiTtsModel: string;
+  geminiTtsVoice: string;
+  geminiLanguageCodes: string[];
+  replyDebounceMs: number;
+  replyMaxWaitMs: number;
+  voiceQuietGapMs: number;
+  voiceHoldMaxMs: number;
+  voiceBargeInMs: number;
+  characterPromptPath: string;
+  replyPromptPath: string;
+  speakerMap: Map<string, string>;
+  silenceTimeoutMs: number;
+  debugVoice: boolean;
+}
+
+const DEFAULT_SILENCE_TIMEOUT_MS = 1000;
+const MIN_SILENCE_TIMEOUT_MS = 100;
+const MAX_SILENCE_TIMEOUT_MS = 30_000;
+const MIN_REPLY_DEBOUNCE_MS = 100;
+const MAX_REPLY_DEBOUNCE_MS = 30_000;
+const MIN_REPLY_MAX_WAIT_MS = 500;
+const MAX_REPLY_MAX_WAIT_MS = 60_000;
+const MIN_VOICE_QUIET_GAP_MS = 100;
+const MAX_VOICE_QUIET_GAP_MS = 5_000;
+const MIN_VOICE_HOLD_MAX_MS = 500;
+const MAX_VOICE_HOLD_MAX_MS = 30_000;
+const MIN_VOICE_BARGE_IN_MS = 0;
+const MAX_VOICE_BARGE_IN_MS = 5_000;
+const DEFAULT_CHARACTER_PROMPT_PATH = "prompts/character.md";
+
+export function parseSpeakerMap(raw: string | undefined): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!raw || raw.trim() === "") {
+    return map;
+  }
+
+  for (const entry of raw.split(",")) {
+    const trimmed = entry.trim();
+    if (trimmed === "") {
+      continue;
+    }
+    const separatorIndex = trimmed.indexOf("=");
+    if (separatorIndex === -1) {
+      throw new Error('Invalid SPEAKER_MAP entry. Expected "userId=label".');
+    }
+    const userId = trimmed.slice(0, separatorIndex).trim();
+    const label = trimmed.slice(separatorIndex + 1).trim();
+    if (userId === "" || label === "") {
+      throw new Error("Invalid SPEAKER_MAP entry. Both userId and label are required.");
+    }
+    map.set(userId, label);
+  }
+
+  return map;
+}
+
+function parseBoundedInt(
+  name: string,
+  raw: string | undefined,
+  defaultValue: number,
+  min: number,
+  max: number,
+): number {
+  if (!raw || raw.trim() === "") {
+    return defaultValue;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name}. Expected an integer between ${min} and ${max}.`);
+  }
+  return value;
+}
+
+export function parseLanguageCodes(raw: string | undefined): string[] {
+  if (!raw || raw.trim() === "") {
+    return [...DEFAULT_GEMINI_LANGUAGE_CODES];
+  }
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase() === "auto") {
+    return [];
+  }
+  const codes = trimmed
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return codes.length > 0 ? codes : [...DEFAULT_GEMINI_LANGUAGE_CODES];
+}
+
+export function redactConfigValues(
+  text: string,
+  config:
+    | Pick<
+        AppConfig,
+        | "discordToken"
+        | "discordClientId"
+        | "discordGuildId"
+        | "discordVoiceChannelId"
+        | "discordLogChannelId"
+        | "geminiApiKey"
+      >
+    | undefined,
+): string {
+  if (!config) {
+    return text;
+  }
+  const values = [
+    config.discordToken,
+    config.discordClientId,
+    config.discordGuildId,
+    config.discordVoiceChannelId ?? "",
+    config.discordLogChannelId ?? "",
+    config.geminiApiKey,
+  ]
+    .filter((value) => value.length > 0)
+    .sort((a, b) => b.length - a.length);
+  let masked = text;
+  for (const value of values) {
+    masked = masked.replaceAll(value, "[REDACTED]");
+  }
+  return masked;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const requiredKeys = [
+    "DISCORD_TOKEN",
+    "DISCORD_CLIENT_ID",
+    "DISCORD_GUILD_ID",
+    "GEMINI_API_KEY",
+  ] as const;
+  const missing = requiredKeys.filter((key) => !env[key] || env[key]?.trim() === "");
+  if (missing.length > 0) {
+    throw new Error(`Missing required environment variable(s): ${missing.join(", ")}`);
+  }
+
+  const voiceChannelId = env.DISCORD_VOICE_CHANNEL_ID?.trim();
+  const logChannelId = env.DISCORD_LOG_CHANNEL_ID?.trim();
+  const autoJoinRaw = env.AUTO_JOIN_VOICE?.trim().toLowerCase();
+  const autoJoinVoice = autoJoinRaw !== "false" && autoJoinRaw !== "0";
+  const model = env.GEMINI_MODEL?.trim();
+  const replyModel = env.GEMINI_REPLY_MODEL?.trim();
+  const ttsModel = env.GEMINI_TTS_MODEL?.trim();
+  const ttsVoice = env.GEMINI_TTS_VOICE?.trim();
+  const characterPromptPath = env.CHARACTER_PROMPT_PATH?.trim();
+  const replyPromptPath = env.REPLY_PROMPT_PATH?.trim();
+
+  return {
+    discordToken: env.DISCORD_TOKEN!.trim(),
+    discordClientId: env.DISCORD_CLIENT_ID!.trim(),
+    discordGuildId: env.DISCORD_GUILD_ID!.trim(),
+    discordVoiceChannelId: voiceChannelId && voiceChannelId.length > 0 ? voiceChannelId : undefined,
+    discordLogChannelId: logChannelId && logChannelId.length > 0 ? logChannelId : undefined,
+    autoJoinVoice,
+    geminiApiKey: env.GEMINI_API_KEY!.trim(),
+    geminiModel: model && model.length > 0 ? model : DEFAULT_GEMINI_MODEL,
+    geminiReplyModel:
+      replyModel && replyModel.length > 0 ? replyModel : DEFAULT_GEMINI_REPLY_MODEL,
+    geminiTtsModel: ttsModel && ttsModel.length > 0 ? ttsModel : DEFAULT_GEMINI_TTS_MODEL,
+    geminiTtsVoice: ttsVoice && ttsVoice.length > 0 ? ttsVoice : DEFAULT_GEMINI_TTS_VOICE,
+    geminiLanguageCodes: parseLanguageCodes(env.GEMINI_LANGUAGE_CODES),
+    replyDebounceMs: parseBoundedInt(
+      "REPLY_DEBOUNCE_MS",
+      env.REPLY_DEBOUNCE_MS,
+      DEFAULT_REPLY_DEBOUNCE_MS,
+      MIN_REPLY_DEBOUNCE_MS,
+      MAX_REPLY_DEBOUNCE_MS,
+    ),
+    replyMaxWaitMs: parseBoundedInt(
+      "REPLY_MAX_WAIT_MS",
+      env.REPLY_MAX_WAIT_MS,
+      DEFAULT_REPLY_MAX_WAIT_MS,
+      MIN_REPLY_MAX_WAIT_MS,
+      MAX_REPLY_MAX_WAIT_MS,
+    ),
+    voiceQuietGapMs: parseBoundedInt(
+      "VOICE_QUIET_GAP_MS",
+      env.VOICE_QUIET_GAP_MS,
+      DEFAULT_VOICE_QUIET_GAP_MS,
+      MIN_VOICE_QUIET_GAP_MS,
+      MAX_VOICE_QUIET_GAP_MS,
+    ),
+    voiceHoldMaxMs: parseBoundedInt(
+      "VOICE_HOLD_MAX_MS",
+      env.VOICE_HOLD_MAX_MS,
+      DEFAULT_VOICE_HOLD_MAX_MS,
+      MIN_VOICE_HOLD_MAX_MS,
+      MAX_VOICE_HOLD_MAX_MS,
+    ),
+    voiceBargeInMs: parseBoundedInt(
+      "VOICE_BARGE_IN_MS",
+      env.VOICE_BARGE_IN_MS,
+      DEFAULT_VOICE_BARGE_IN_MS,
+      MIN_VOICE_BARGE_IN_MS,
+      MAX_VOICE_BARGE_IN_MS,
+    ),
+    characterPromptPath:
+      characterPromptPath && characterPromptPath.length > 0
+        ? characterPromptPath
+        : DEFAULT_CHARACTER_PROMPT_PATH,
+    replyPromptPath:
+      replyPromptPath && replyPromptPath.length > 0 ? replyPromptPath : DEFAULT_REPLY_PROMPT_PATH,
+    speakerMap: parseSpeakerMap(env.SPEAKER_MAP),
+    silenceTimeoutMs: parseBoundedInt(
+      "SILENCE_TIMEOUT_MS",
+      env.SILENCE_TIMEOUT_MS,
+      DEFAULT_SILENCE_TIMEOUT_MS,
+      MIN_SILENCE_TIMEOUT_MS,
+      MAX_SILENCE_TIMEOUT_MS,
+    ),
+    debugVoice: env.DEBUG_VOICE === "true" || env.DEBUG_VOICE === "1",
+  };
+}

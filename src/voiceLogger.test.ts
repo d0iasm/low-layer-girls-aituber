@@ -1,0 +1,930 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { EndBehaviorType } from "@discordjs/voice";
+import { createDiscordChatLogger, splitChatLogMessages } from "./chatLogger.js";
+import { loadConfig, parseLanguageCodes, parseSpeakerMap, redactConfigValues } from "./config.js";
+import { loadSystemPrompt, selectAutoJoinChannelId, type VoiceChannelCandidate } from "./discord.js";
+import {
+  createConversationResponder,
+  createGeminiReplyGenerator,
+  isSubstantiveUtterance,
+  parseReplyText,
+  type ReplyInteractionParams,
+} from "./responder.js";
+import {
+  DISCORD_OUTPUT_FRAME_BYTES,
+  createGeminiSpeechSynthesizer,
+  createVoiceSpeaker,
+  extractPcm16FromAudio,
+  resamplePcm16To48kStereo,
+  type ReplyDropReason,
+  type SpeechInteractionParams,
+} from "./speaker.js";
+import {
+  TRANSCRIBE_SAMPLE_RATE,
+  createGeminiTranscriber,
+  downsample48kTo16kPcm16,
+  encodeWavPcm16,
+  type TranscribeInteractionParams,
+} from "./transcriber.js";
+import { createVoiceFloorDetector } from "./voiceFloor.js";
+import {
+  OPUS_CHANNELS,
+  OPUS_FRAME_SIZE,
+  OPUS_SAMPLE_RATE,
+  attachVoiceLogger,
+  computePeakPcm16,
+  type CapturedUtterance,
+  type VoiceReceiverLike,
+} from "./voiceLogger.js";
+import prism from "prism-media";
+
+function createFakeReceiver() {
+  const speaking = new EventEmitter();
+  const streams = new Map<string, PassThrough>();
+  let subscribeCalls = 0;
+
+  const receiver: VoiceReceiverLike = {
+    speaking,
+    subscribe(userId, options) {
+      assert.equal(options.end.behavior, EndBehaviorType.AfterSilence);
+      subscribeCalls += 1;
+      const existing = streams.get(userId);
+      if (existing && !existing.destroyed) {
+        return existing;
+      }
+      const stream = new PassThrough({ objectMode: true });
+      streams.set(userId, stream);
+      return stream;
+    },
+  };
+
+  return {
+    receiver,
+    speaking,
+    streams,
+    getSubscribeCalls: () => subscribeCalls,
+  };
+}
+
+function encodeSilenceAndToneFrames(frameCount = 3): Buffer[] {
+  const encoder = new prism.opus.Encoder({
+    rate: OPUS_SAMPLE_RATE,
+    channels: OPUS_CHANNELS,
+    frameSize: OPUS_FRAME_SIZE,
+  });
+  const encoded: Buffer[] = [];
+  encoder.on("data", (chunk: Buffer) => encoded.push(chunk));
+
+  const frameBytes = OPUS_FRAME_SIZE * OPUS_CHANNELS * 2;
+  const tone = Buffer.alloc(frameBytes);
+  for (let i = 0; i < OPUS_FRAME_SIZE; i += 1) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / OPUS_SAMPLE_RATE) * 16_384);
+    tone.writeInt16LE(sample, i * 2);
+  }
+
+  for (let i = 0; i < frameCount; i += 1) {
+    encoder.write(tone);
+  }
+  encoder.destroy();
+  return encoded;
+}
+
+test("parseSpeakerMap parses trimmed entries and rejects malformed input", () => {
+  const map = parseSpeakerMap(" 111 = Aさん , 222=B=さん , ");
+  assert.deepEqual([...map.entries()], [
+    ["111", "Aさん"],
+    ["222", "B=さん"],
+  ]);
+  assert.equal(parseSpeakerMap(undefined).size, 0);
+  assert.throws(() => parseSpeakerMap("111"), (err: unknown) => {
+    assert.ok(err instanceof Error);
+    assert.match(err.message, /Expected "userId=label"/);
+    assert.doesNotMatch(err.message, /111/);
+    return true;
+  });
+  assert.throws(() => parseSpeakerMap("=Aさん"), (err: unknown) => {
+    assert.ok(err instanceof Error);
+    assert.match(err.message, /Both userId and label are required/);
+    assert.doesNotMatch(err.message, /Aさん/);
+    return true;
+  });
+});
+
+test("loadConfig validates required variables, Gemini defaults, and redaction", () => {
+  assert.throws(
+    () => loadConfig({}),
+    /DISCORD_TOKEN, DISCORD_CLIENT_ID, DISCORD_GUILD_ID, GEMINI_API_KEY/,
+  );
+  assert.throws(
+    () =>
+      loadConfig({
+        DISCORD_TOKEN: "t",
+        DISCORD_CLIENT_ID: "c",
+        DISCORD_GUILD_ID: "g",
+        GEMINI_API_KEY: "k",
+        SILENCE_TIMEOUT_MS: "50",
+      }),
+    /SILENCE_TIMEOUT_MS/,
+  );
+
+  const config = loadConfig({
+    DISCORD_TOKEN: " tok ",
+    DISCORD_CLIENT_ID: " cid ",
+    DISCORD_GUILD_ID: " gid ",
+    GEMINI_API_KEY: " key ",
+    DEBUG_VOICE: "true",
+  });
+  assert.equal(config.discordToken, "tok");
+  assert.equal(config.autoJoinVoice, true);
+  assert.equal(config.discordVoiceChannelId, undefined);
+  assert.equal(config.geminiApiKey, "key");
+  assert.equal(config.geminiModel, "gemini-transcribe-1");
+  assert.equal(config.geminiReplyModel, "gemini-3.5-flash-lite");
+  assert.equal(config.geminiTtsModel, "gemini-3.8-flash-lite-tts");
+  assert.equal(config.geminiTtsVoice, "Kore");
+  assert.equal(config.replyDebounceMs, 600);
+  assert.equal(config.replyMaxWaitMs, 4000);
+  assert.equal(config.voiceQuietGapMs, 450);
+  assert.equal(config.voiceHoldMaxMs, 4500);
+  assert.equal(config.voiceBargeInMs, 700);
+  assert.equal(config.characterPromptPath, "prompts/character.md");
+  assert.equal(config.replyPromptPath, "prompts/system.md");
+  assert.deepEqual(config.geminiLanguageCodes, ["ja-JP"]);
+  assert.equal(config.silenceTimeoutMs, 1000);
+  assert.equal(config.debugVoice, true);
+
+  assert.throws(
+    () =>
+      loadConfig({
+        DISCORD_TOKEN: "t",
+        DISCORD_CLIENT_ID: "c",
+        DISCORD_GUILD_ID: "g",
+        GEMINI_API_KEY: "k",
+        REPLY_DEBOUNCE_MS: "50",
+      }),
+    /REPLY_DEBOUNCE_MS/,
+  );
+  assert.throws(
+    () =>
+      loadConfig({
+        DISCORD_TOKEN: "t",
+        DISCORD_CLIENT_ID: "c",
+        DISCORD_GUILD_ID: "g",
+        GEMINI_API_KEY: "k",
+        REPLY_MAX_WAIT_MS: "100",
+      }),
+    /REPLY_MAX_WAIT_MS/,
+  );
+
+  assert.deepEqual(parseLanguageCodes("ja-JP, en-US"), ["ja-JP", "en-US"]);
+  assert.deepEqual(parseLanguageCodes("auto"), []);
+
+  assert.equal(
+    redactConfigValues("tok / cid / gid / key", config),
+    "[REDACTED] / [REDACTED] / [REDACTED] / [REDACTED]",
+  );
+
+  const manualConfig = loadConfig({
+    DISCORD_TOKEN: "tok",
+    DISCORD_CLIENT_ID: "cid",
+    DISCORD_GUILD_ID: "gid",
+    DISCORD_VOICE_CHANNEL_ID: " vid ",
+    DISCORD_LOG_CHANNEL_ID: " lid ",
+    AUTO_JOIN_VOICE: "false",
+    GEMINI_API_KEY: "key",
+  });
+  assert.equal(manualConfig.autoJoinVoice, false);
+  assert.equal(manualConfig.discordVoiceChannelId, "vid");
+  assert.equal(manualConfig.discordLogChannelId, "lid");
+  assert.equal(redactConfigValues("channel=vid log=lid", manualConfig), "channel=[REDACTED] log=[REDACTED]");
+});
+
+test("computePeakPcm16 handles full-scale negative sample and ignores trailing odd byte", () => {
+  const buf = Buffer.alloc(5);
+  buf.writeInt16LE(8192, 0);
+  buf.writeInt16LE(-32768, 2);
+  buf[4] = 0xff;
+  assert.equal(computePeakPcm16(buf, 0), 1);
+});
+
+function flushAsync(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+test("attachVoiceLogger decodes real Opus frames for two overlapping speakers independently", async () => {
+  const { receiver, speaking, streams, getSubscribeCalls } = createFakeReceiver();
+  const lines: string[] = [];
+  const fixedNow = new Date("2026-12-20T00:00:00.000Z");
+
+  const handle = attachVoiceLogger(receiver, {
+    silenceTimeoutMs: 1000,
+    resolveSpeakerName: (id) => (id === "u1" ? "Aさん" : id === "u2" ? "Bさん" : undefined),
+    shouldIgnoreUser: (id) => id === "bot",
+    writeLine: (line) => lines.push(line),
+    now: () => fixedNow,
+  });
+
+  const frames = encodeSilenceAndToneFrames();
+  assert.equal(frames.length, 3);
+  const expectedOpusBytes = frames.reduce((sum, frame) => sum + frame.length, 0);
+  const expectedPcmBytes = frames.length * OPUS_FRAME_SIZE * OPUS_CHANNELS * 2;
+
+  speaking.emit("start", "bot");
+  speaking.emit("start", "u1");
+  speaking.emit("start", "u1"); // duplicate start while active should be ignored
+  speaking.emit("start", "u2");
+
+  assert.equal(getSubscribeCalls(), 2);
+
+  for (const frame of frames) {
+    streams.get("u1")!.write(frame);
+  }
+  // Discord 3-byte Opus silence frame
+  const discordSilenceFrame = Buffer.from([0xf8, 0xff, 0xfe]);
+  streams.get("u2")!.write(discordSilenceFrame);
+
+  streams.get("u2")!.end();
+  await flushAsync();
+  streams.get("u1")!.end();
+  await flushAsync();
+  handle.stop();
+
+  assert.equal(lines[0], "[2026-12-20T00:00:00.000Z] [START] Aさん (u1)");
+  assert.equal(lines[1], "[2026-12-20T00:00:00.000Z] [START] Bさん (u2)");
+  assert.equal(
+    lines[2],
+    `[2026-12-20T00:00:00.000Z] [END  ] Bさん (u2) duration=0.02s packets=1 opus=3B pcm=1920B peak=0.000`,
+  );
+
+  const u1End = lines[3];
+  assert.ok(u1End);
+  assert.match(
+    u1End,
+    new RegExp(
+      `^\\[2026-12-20T00:00:00\\.000Z\\] \\[END  \\] Aさん \\(u1\\) duration=0\\.06s packets=3 opus=${expectedOpusBytes}B pcm=${expectedPcmBytes}B peak=0\\.[1-9]\\d{2}$`,
+    ),
+  );
+});
+
+test("attachVoiceLogger recovers after a corrupt Opus packet and handles stream errors without throwing", async () => {
+  const { receiver, speaking, streams } = createFakeReceiver();
+  const lines: string[] = [];
+  const handle = attachVoiceLogger(receiver, {
+    silenceTimeoutMs: 1000,
+    resolveSpeakerName: () => "Aさん",
+    writeLine: (line) => lines.push(line),
+    now: () => new Date("2026-12-20T00:00:00.000Z"),
+  });
+
+  speaking.emit("start", "u1");
+  const stream1 = streams.get("u1")!;
+  stream1.write(Buffer.from([0x03, 0xff])); // malformed Opus TOC/frame count
+  stream1.write(Buffer.from([0xf8, 0xff, 0xfe]));
+  stream1.end();
+  await flushAsync();
+
+  assert.ok(lines.some((line) => line.includes("[WARN ] Aさん (u1) opus decode error:")));
+  assert.ok(
+    lines.some(
+      (line) =>
+        line.includes("[END  ] Aさん (u1)") &&
+        line.includes("packets=2") &&
+        line.includes("pcm=1920B") &&
+        line.includes("decodeErrors=1"),
+    ),
+  );
+
+  speaking.emit("start", "u1");
+  const stream2 = streams.get("u1")!;
+  stream2.destroy(new Error("decrypt boom"));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(lines.some((line) => line.includes("[ERROR] Aさん (u1) stream error: decrypt boom")));
+  assert.ok(lines.some((line) => line.includes("reason=stream-error")));
+
+  handle.stop();
+});
+
+test("attachVoiceLogger emits voiced utterances, skips silence, and splits at maxUtterancePcmBytes", async () => {
+  const { receiver, speaking, streams } = createFakeReceiver();
+  const captured: CapturedUtterance[] = [];
+  const bytesPerFrame = OPUS_FRAME_SIZE * OPUS_CHANNELS * 2; // 1920 bytes = 20ms
+
+  const handle = attachVoiceLogger(receiver, {
+    silenceTimeoutMs: 1000,
+    resolveSpeakerName: () => "Aさん",
+    writeLine: () => {},
+    maxUtterancePcmBytes: bytesPerFrame * 12, // 0.24s
+    onUtterance: (utterance) => captured.push(utterance),
+    now: () => new Date("2026-12-20T00:00:00.000Z"),
+  });
+
+  // 15 frames of silence (0.30s) -> skipped because peak is 0
+  speaking.emit("start", "u1");
+  const silenceStream = streams.get("u1")!;
+  for (let i = 0; i < 15; i += 1) {
+    silenceStream.write(Buffer.from([0xf8, 0xff, 0xfe]));
+  }
+  silenceStream.end();
+  await flushAsync();
+  assert.equal(captured.length, 0);
+
+  // 22 frames of tone (0.44s) -> splits into 12 frames (0.24s) + 10 frames (0.20s)
+  const toneFrames = encodeSilenceAndToneFrames(22);
+  speaking.emit("start", "u1");
+  const toneStream = streams.get("u1")!;
+  for (const frame of toneFrames) {
+    toneStream.write(frame);
+  }
+  toneStream.end();
+  await flushAsync();
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0]!.pcm48kMono.length, bytesPerFrame * 12);
+  assert.equal(captured[1]!.pcm48kMono.length, bytesPerFrame * 10);
+  assert.ok(captured[0]!.peak > 0.1);
+
+  // Active utterance stopped on shutdown should not emit
+  speaking.emit("start", "u1");
+  for (const frame of toneFrames.slice(0, 10)) {
+    streams.get("u1")!.write(frame);
+  }
+  handle.stop();
+  await flushAsync();
+  assert.equal(captured.length, 2);
+});
+
+test("downsample48kTo16kPcm16, encodeWavPcm16, and createGeminiTranscriber produce valid WAV interaction requests", async () => {
+  const pcm48k = Buffer.alloc(6 * 2);
+  const samples = [300, 600, 900, -300, -600, -900];
+  samples.forEach((value, idx) => pcm48k.writeInt16LE(value, idx * 2));
+
+  const pcm16k = downsample48kTo16kPcm16(pcm48k);
+  assert.equal(pcm16k.length, 4);
+  assert.equal(pcm16k.readInt16LE(0), 600);
+  assert.equal(pcm16k.readInt16LE(2), -600);
+
+  const wav = encodeWavPcm16(pcm16k, TRANSCRIBE_SAMPLE_RATE, 1);
+  assert.equal(wav.toString("ascii", 0, 4), "RIFF");
+  assert.equal(wav.readUInt32LE(4), 40);
+  assert.equal(wav.toString("ascii", 8, 12), "WAVE");
+  assert.equal(wav.readUInt32LE(24), 16_000);
+  assert.equal(wav.readUInt16LE(22), 1);
+  assert.equal(wav.readUInt32LE(40), 4);
+  assert.equal(wav.length, 48);
+
+  const calls: TranscribeInteractionParams[] = [];
+  const transcriber = createGeminiTranscriber({
+    apiKey: "dummy-key",
+    model: "gemini-transcribe-1",
+    languageCodes: ["ja-JP"],
+    createInteraction: async (params) => {
+      calls.push(params);
+      return { output_text: "  こんにちは\n世界  " };
+    },
+  });
+
+  const text = await transcriber.transcribe(pcm48k);
+  assert.equal(text, "こんにちは 世界");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.model, "gemini-transcribe-1");
+  assert.equal(calls[0]!.store, false);
+  assert.equal(calls[0]!.input[0]!.mime_type, "audio/wav");
+  assert.equal(calls[0]!.input[0]!.data, wav.toString("base64"));
+  assert.deepEqual(calls[0]!.generation_config, {
+    transcription_config: { language_codes: ["ja-JP"] },
+  });
+
+  const autoTranscriber = createGeminiTranscriber({
+    apiKey: "dummy-key",
+    model: "gemini-transcribe-1",
+    languageCodes: [],
+    createInteraction: async (params) => {
+      calls.push(params);
+      return { output_text: "   " };
+    },
+  });
+  assert.equal(await autoTranscriber.transcribe(pcm48k), "");
+  assert.equal(calls[1]!.generation_config, undefined);
+});
+
+test("parseReplyText and createGeminiReplyGenerator handle replies and NO_REPLY", async () => {
+  assert.equal(parseReplyText("NO_REPLY"), null);
+  assert.equal(parseReplyText("  `NO_REPLY`。 "), null);
+  assert.equal(parseReplyText("   "), null);
+  assert.equal(parseReplyText(" こんにちは！\nいいね！ "), "こんにちは！ いいね！");
+
+  const calls: ReplyInteractionParams[] = [];
+  const generator = createGeminiReplyGenerator({
+    apiKey: "dummy",
+    model: "gemini-3.5-flash-lite",
+    systemPrompt: "sys prompt",
+    createInteraction: async (params) => {
+      calls.push(params);
+      return { output_text: calls.length === 1 ? "NO_REPLY" : "了解です！" };
+    },
+  });
+
+  assert.equal(await generator.generate("hello"), null);
+  assert.equal(await generator.generate("hello again"), "了解です！");
+  assert.equal(calls[0]!.model, "gemini-3.5-flash-lite");
+  assert.equal(calls[0]!.store, false);
+  assert.equal(calls[0]!.system_instruction, "sys prompt");
+  assert.equal(calls[0]!.input, "hello");
+});
+
+test("isSubstantiveUtterance separates short backchannels from full utterances", () => {
+  assert.equal(isSubstantiveUtterance("うん。"), false);
+  assert.equal(isSubstantiveUtterance("なるほど！"), false);
+  assert.equal(isSubstantiveUtterance("そうだね"), false);
+  assert.equal(isSubstantiveUtterance("ちょっと待って"), true);
+  assert.equal(isSubstantiveUtterance("明日にしよう"), true);
+});
+
+test("createConversationResponder orders chronologically, highlights new utterances, drops superseded replies, and waits while speaker is busy", async () => {
+  const prompts: string[] = [];
+  const replies: string[] = [];
+  let skips = 0;
+
+  const responder = createConversationResponder({
+    debounceMs: 25,
+    maxWaitMs: 60,
+    onReply: (reply) => {
+      replies.push(reply);
+      responder.recordSpokenReply(reply);
+    },
+    onSkip: () => {
+      skips += 1;
+    },
+    onError: (err) => {
+      throw err;
+    },
+    generator: {
+      async generate(prompt) {
+        prompts.push(prompt);
+        return prompts.length === 1 ? null : "なるほど！";
+      },
+    },
+  });
+
+  // Add out of order (second utterance arrives before first finished transcribing)
+  responder.addUtterance({
+    speakerName: "B",
+    text: "うん",
+    timestamp: new Date("2026-12-20T00:00:02.000Z"),
+  });
+  responder.addUtterance({
+    speakerName: "A",
+    text: "テストだよ",
+    timestamp: new Date("2026-12-20T00:00:01.000Z"),
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(prompts.length, 1);
+  assert.equal(skips, 1);
+  assert.equal(replies.length, 0);
+  const idxA = prompts[0]!.indexOf("[00:00:01Z] A: テストだよ");
+  const idxB = prompts[0]!.indexOf("[00:00:02Z] B: うん");
+  assert.ok(idxA >= 0 && idxB > idxA);
+
+  // Continuous utterances faster than debounceMs must still trigger once maxWaitMs elapses
+  for (let i = 0; i < 6; i += 1) {
+    responder.addUtterance({
+      speakerName: i % 2 === 0 ? "A" : "B",
+      text: `発話${i}`,
+      timestamp: new Date(Date.parse("2026-12-20T00:00:03.000Z") + i * 1000),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.ok(prompts.length >= 2);
+  assert.ok(replies.includes("なるほど！"));
+
+  // Second prompt's new-utterance section should exclude already-evaluated entries
+  const latestSection = prompts[1]!.split("--- 最新の発話 ---")[1] ?? "";
+  assert.doesNotMatch(latestSection, /テストだよ/);
+  assert.match(latestSection, /発話0/);
+  responder.stop();
+
+  // Short backchannel mid-generation keeps the reply; substantive utterance discards it
+  const followUpReplies: string[] = [];
+  const followUpPrompts: string[] = [];
+  let releaseCall!: (value: string) => void;
+  let callCount = 0;
+
+  const followUpResponder = createConversationResponder({
+    debounceMs: 10,
+    maxWaitMs: 50,
+    onReply: (reply) => {
+      followUpReplies.push(reply);
+      followUpResponder.recordSpokenReply(reply);
+    },
+    onError: (err) => {
+      throw err;
+    },
+    generator: {
+      generate(prompt) {
+        followUpPrompts.push(prompt);
+        callCount += 1;
+        if (callCount <= 2) {
+          return new Promise<string>((resolve) => {
+            releaseCall = resolve;
+          });
+        }
+        return Promise.resolve("最新の返答");
+      },
+    },
+  });
+
+  followUpResponder.addUtterance({
+    speakerName: "A",
+    text: "最初",
+    timestamp: new Date("2026-12-20T00:01:00.000Z"),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(callCount, 1);
+
+  followUpResponder.addUtterance({
+    speakerName: "B",
+    text: "うん。",
+    timestamp: new Date("2026-12-20T00:01:01.000Z"),
+  });
+  releaseCall("最初の返答");
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(followUpReplies, ["最初の返答"]);
+  assert.equal(callCount, 2);
+  assert.match(followUpPrompts[1]!, /あなた: 最初の返答/);
+
+  followUpResponder.addUtterance({
+    speakerName: "B",
+    text: "やっぱり話題を変えよう",
+    timestamp: new Date("2026-12-20T00:01:02.000Z"),
+  });
+  releaseCall("捨てられる返答");
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.deepEqual(followUpReplies, ["最初の返答", "最新の返答"]);
+  assert.doesNotMatch(followUpPrompts[2]!, /捨てられる返答/);
+  followUpResponder.stop();
+
+  // Does not evaluate while speaker is busy, and resumes immediately after notifySpeakerIdle (no cooldown)
+  let speakerBusy = false;
+  let gatedCalls = 0;
+  const gatedResponder = createConversationResponder({
+    debounceMs: 10,
+    maxWaitMs: 20,
+    isSpeakerBusy: () => speakerBusy,
+    onReply: () => {
+      speakerBusy = true;
+    },
+    onError: (err) => {
+      throw err;
+    },
+    generator: {
+      async generate() {
+        gatedCalls += 1;
+        return `reply-${gatedCalls}`;
+      },
+    },
+  });
+
+  gatedResponder.addUtterance({
+    speakerName: "A",
+    text: "1回目",
+    timestamp: new Date("2026-12-20T00:02:00.000Z"),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(gatedCalls, 1);
+
+  gatedResponder.addUtterance({
+    speakerName: "B",
+    text: "再生中の発話",
+    timestamp: new Date("2026-12-20T00:02:01.000Z"),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(gatedCalls, 1);
+
+  speakerBusy = false;
+  gatedResponder.notifySpeakerIdle();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(gatedCalls, 2);
+  gatedResponder.stop();
+});
+
+test("extractPcm16FromAudio, resamplePcm16To48kStereo, and createGeminiSpeechSynthesizer convert 24kHz WAV to padded 48kHz stereo PCM", async () => {
+  const pcm24k = Buffer.alloc(2 * 2);
+  pcm24k.writeInt16LE(1000, 0);
+  pcm24k.writeInt16LE(2000, 2);
+  const wav = encodeWavPcm16(pcm24k, 24_000, 1);
+
+  // Insert an extra LIST chunk before data to ensure chunk scanning works
+  const listChunk = Buffer.from("LIST\x04\x00\x00\x00test", "ascii");
+  const wavWithList = Buffer.concat([wav.subarray(0, 36), listChunk, wav.subarray(36)]);
+  wavWithList.writeUInt32LE(wavWithList.length - 8, 4);
+
+  const extracted = extractPcm16FromAudio(wavWithList);
+  assert.equal(extracted.sampleRate, 24_000);
+  assert.equal(extracted.channels, 1);
+  assert.equal(extracted.pcm.length, 4);
+
+  const resampled = resamplePcm16To48kStereo(extracted);
+  assert.equal(resampled.length, DISCORD_OUTPUT_FRAME_BYTES);
+  assert.equal(resampled.readInt16LE(0), 1000);
+  assert.equal(resampled.readInt16LE(2), 1000);
+  assert.equal(resampled.readInt16LE(4), 1500);
+  assert.equal(resampled.readInt16LE(6), 1500);
+  assert.equal(resampled.readInt16LE(8), 2000);
+  assert.equal(resampled.readInt16LE(12), 2000);
+  assert.equal(resampled.readInt16LE(16), 0);
+
+  // Headerless raw PCM fallback
+  const raw = extractPcm16FromAudio(pcm24k, 24_000, 1);
+  assert.equal(raw.sampleRate, 24_000);
+  assert.equal(raw.pcm.length, 4);
+
+  const calls: SpeechInteractionParams[] = [];
+  const synthesizer = createGeminiSpeechSynthesizer({
+    apiKey: "dummy",
+    model: "gemini-3.8-flash-lite-tts",
+    voice: "Kore",
+    createInteraction: async (params) => {
+      calls.push(params);
+      return { output_audio: { data: wav.toString("base64"), mime_type: "audio/wav" } };
+    },
+  });
+
+  const pcmOut = await synthesizer.synthesize("こんにちは");
+  assert.equal(pcmOut.length, DISCORD_OUTPUT_FRAME_BYTES);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.model, "gemini-3.8-flash-lite-tts");
+  assert.equal(calls[0]!.store, false);
+  assert.deepEqual(calls[0]!.response_format, { type: "audio", mime_type: "audio/wav" });
+  assert.deepEqual(calls[0]!.generation_config, { speech_config: [{ voice: "Kore" }] });
+  assert.equal(calls[0]!.input[0]!.content[0]!.text, "こんにちは");
+});
+
+test("createVoiceSpeaker plays sequentially, keeps only the latest queued reply, and stops cleanly", async () => {
+  const synthesized: string[] = [];
+  const played: string[] = [];
+  const errors: unknown[] = [];
+  let releaseFirstPlay!: () => void;
+  let stopCalls = 0;
+
+  const speaker = createVoiceSpeaker({
+    synthesizer: {
+      async synthesize(text) {
+        synthesized.push(text);
+        if (text === "fail") {
+          throw new Error("tts boom");
+        }
+        return Buffer.from(text, "utf8");
+      },
+    },
+    playPcm(pcm) {
+      const label = pcm.toString("utf8");
+      played.push(label);
+      if (label === "first") {
+        return new Promise<void>((resolve) => {
+          releaseFirstPlay = resolve;
+        });
+      }
+      return Promise.resolve();
+    },
+    stopPlayback() {
+      stopCalls += 1;
+    },
+    onError(error) {
+      errors.push(error);
+    },
+  });
+
+  speaker.speak("first");
+  await flushAsync();
+  speaker.speak("dropped");
+  speaker.speak("latest");
+  releaseFirstPlay();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.deepEqual(synthesized, ["first", "latest"]);
+  assert.deepEqual(played, ["first", "latest"]);
+
+  speaker.speak("fail");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(errors.length, 1);
+
+  speaker.speak("after-error");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(played, ["first", "latest", "after-error"]);
+
+  speaker.stop();
+  assert.equal(stopCalls, 1);
+  speaker.speak("ignored");
+  await flushAsync();
+  assert.equal(played.length, 3);
+});
+
+test("selectAutoJoinChannelId picks busiest non-AFK joinable channel and respects preferred or paused channel", () => {
+  const candidates: VoiceChannelCandidate[] = [
+    { id: "empty", position: 0, joinable: true, isAfk: false, humanCount: 0 },
+    { id: "afk", position: 1, joinable: true, isAfk: true, humanCount: 5 },
+    { id: "locked", position: 2, joinable: false, isAfk: false, humanCount: 4 },
+    { id: "room-a", position: 3, joinable: true, isAfk: false, humanCount: 1 },
+    { id: "room-b", position: 4, joinable: true, isAfk: false, humanCount: 2 },
+  ];
+
+  assert.equal(selectAutoJoinChannelId(candidates, undefined, null), "room-b");
+  assert.equal(selectAutoJoinChannelId(candidates, undefined, "room-b"), "room-a");
+  assert.equal(selectAutoJoinChannelId(candidates, "room-a", null), "room-a");
+  assert.equal(selectAutoJoinChannelId(candidates, "room-a", "room-a"), null);
+  assert.equal(selectAutoJoinChannelId(candidates, "empty", null), null);
+});
+
+test("loadSystemPrompt combines character profile and system prompt files", () => {
+  const combined = loadSystemPrompt("prompts/character.md", "prompts/system.md");
+  assert.match(combined, /ノア/);
+  assert.match(combined, /NO_REPLY/);
+  assert.ok(combined.indexOf("キャラクター設定") < combined.indexOf("返答するかの判断"));
+});
+
+test("createVoiceFloorDetector ignores isolated clicks, waits for quiet gap or times out, and triggers barge-in on sustained speech", async () => {
+  let bargeIns = 0;
+  const floor = createVoiceFloorDetector({
+    peakThreshold: 0.025,
+    quietGapMs: 40,
+    maxHoldMs: 90,
+    bargeInMs: 60,
+    burstWindowMs: 50,
+    bargeInResetGapMs: 30,
+    onBargeIn: () => {
+      bargeIns += 1;
+    },
+  });
+
+  const t0 = Date.now();
+  // Single isolated spike should not mark floor busy
+  floor.recordFrame(0.5, t0);
+  assert.equal(floor.isQuiet(t0), true);
+
+  // Two frames within burstWindowMs mark floor busy until quietGapMs passes
+  floor.recordFrame(0.5, t0 + 20);
+  assert.equal(floor.isQuiet(t0 + 20), false);
+  const acquired = await floor.waitForQuietFloor();
+  assert.equal(acquired, true);
+
+  // Sustained speech past maxHoldMs causes waitForQuietFloor to return false
+  const start = Date.now();
+  floor.recordFrame(0.3, start);
+  floor.recordFrame(0.3, start + 1);
+  const feeder = setInterval(() => floor.recordFrame(0.3), 15);
+  const timedOut = await floor.waitForQuietFloor();
+  clearInterval(feeder);
+  assert.equal(timedOut, false);
+
+  // Barge-in requires sustained speech during playback (short blip does not trigger)
+  floor.setPlaying(true);
+  const b0 = Date.now() + 200;
+  floor.recordFrame(0.4, b0);
+  floor.recordFrame(0.4, b0 + 20);
+  floor.recordFrame(0.4, b0 + 40);
+  assert.equal(bargeIns, 0);
+
+  // Gap > bargeInResetGapMs resets streak
+  floor.recordFrame(0.4, b0 + 120);
+  floor.recordFrame(0.4, b0 + 140);
+  floor.recordFrame(0.4, b0 + 160);
+  floor.recordFrame(0.4, b0 + 180);
+  floor.recordFrame(0.4, b0 + 200);
+  assert.equal(bargeIns, 1);
+  floor.stop();
+});
+
+test("createVoiceSpeaker drops prepared replies on busy-timeout or cancelPending, and interrupts active playback on barge-in", async () => {
+  const drops: Array<[string, ReplyDropReason]> = [];
+  const started: string[] = [];
+  const endedInterrupted: boolean[] = [];
+  let releaseFloor!: (ok: boolean) => void;
+  let floorMode: "timeout" | "hold" | "immediate" = "timeout";
+
+  const speaker = createVoiceSpeaker({
+    synthesizer: {
+      async synthesize(text) {
+        return Buffer.from(text, "utf8");
+      },
+    },
+    waitForFloor(signal) {
+      if (floorMode === "timeout") {
+        return Promise.resolve(false);
+      }
+      if (floorMode === "immediate") {
+        return Promise.resolve(true);
+      }
+      return new Promise<boolean>((resolve) => {
+        releaseFloor = resolve;
+        signal.addEventListener("abort", () => resolve(false), { once: true });
+      });
+    },
+    playPcm(_pcm, signal) {
+      return new Promise<void>((resolve) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+    onStart: (text) => started.push(text),
+    onPlaybackEnd: (interrupted) => endedInterrupted.push(interrupted),
+    onDrop: (text, reason) => drops.push([text, reason]),
+    onError: (err) => {
+      throw err;
+    },
+  });
+
+  speaker.speak("no-gap");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(drops, [["no-gap", "busy-timeout"]]);
+  assert.deepEqual(started, []);
+
+  floorMode = "hold";
+  speaker.speak("old-idea");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  speaker.cancelPending();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(drops, [
+    ["no-gap", "busy-timeout"],
+    ["old-idea", "superseded"],
+  ]);
+  assert.ok(releaseFloor);
+
+  floorMode = "immediate";
+  speaker.speak("active-speech");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(started, ["active-speech"]);
+  assert.equal(speaker.interrupt(), true);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(endedInterrupted, [true]);
+  speaker.stop();
+});
+
+test("splitChatLogMessages formats timestamps, escapes fences, and splits within maxLength", () => {
+  const messages = splitChatLogMessages(
+    [
+      "[2026-12-20T13:52:16.123Z] [BOT  ] ready ```test```",
+      "[2026-12-20T13:52:17.000Z] [REPLY] second line",
+    ],
+    55,
+  );
+  assert.equal(messages.length, 2);
+  assert.ok(messages[0]!.length <= 55);
+  assert.ok(messages[1]!.length <= 55);
+  assert.match(messages[0]!, /^```text\n\[13:52:16Z\] \[BOT  \] ready ``\u200b`test``\u200b`\n```$/);
+  assert.match(messages[1]!, /^```text\n\[13:52:17Z\] \[REPLY\] second line\n```$/);
+
+  const truncated = splitChatLogMessages(["[2026-12-20T13:52:17.000Z] [TEXT ] 1234567890abcdef"], 30);
+  assert.equal(truncated.length, 1);
+  assert.ok(truncated[0]!.length <= 30);
+  assert.match(truncated[0]!, /…\n```$/);
+});
+
+test("createDiscordChatLogger filters noisy tags, buffers until ready, batches, and reports errors safely", async () => {
+  let ready = false;
+  const sent: string[] = [];
+  const errors: unknown[] = [];
+
+  const chatLogger = createDiscordChatLogger({
+    flushIntervalMs: 15,
+    maxBufferedLines: 2,
+    canSend: () => ready,
+    send: async (content) => {
+      if (content.includes("boom")) {
+        throw new Error("send failed");
+      }
+      sent.push(content);
+    },
+    onError: (err) => errors.push(err),
+  });
+
+  chatLogger.push("DEBUG", "[2026-12-20T00:00:00.000Z] [DEBUG] ignored");
+  chatLogger.push("SKIP", "[2026-12-20T00:00:00.000Z] [SKIP ] ignored");
+  chatLogger.push("TEXT", "[2026-12-20T00:00:00.000Z] [TEXT ] ignored");
+  chatLogger.push("REPLY", "[2026-12-20T00:00:00.000Z] [REPLY] ignored");
+  chatLogger.push("VOICE", "[2026-12-20T00:00:00.000Z] [VOICE] ignored");
+  chatLogger.push("WARN", "[2026-12-20T00:00:00.000Z] [WARN ] ignored");
+  chatLogger.pushFormattedLine("[2026-12-20T00:00:00.000Z] [START] ignored");
+  chatLogger.push("BOT", "[2026-12-20T00:00:00.000Z] [BOT  ] oldest-dropped");
+  chatLogger.push("BOT", "[2026-12-20T00:00:01.000Z] [BOT  ] registered commands");
+  chatLogger.pushFormattedLine("[2026-12-20T00:00:02.000Z] [BOT  ] logged in");
+  assert.equal(sent.length, 0);
+
+  ready = true;
+  chatLogger.notifyReady();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0]!, /oldest-dropped|ignored/);
+  assert.match(sent[0]!, /registered commands\n\[00:00:02Z\] \[BOT  \] logged in/);
+
+  chatLogger.push("BOT", "[2026-12-20T00:00:03.000Z] [BOT  ] boom");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(errors.length, 1);
+  chatLogger.stop();
+});
