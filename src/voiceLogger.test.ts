@@ -1131,3 +1131,37 @@ test("createDiscordChatLogger filters noisy tags, buffers until ready, batches, 
   assert.equal(errors.length, 1);
   chatLogger.stop();
 });
+
+test("attachVoiceLogger snapshots the newest audio of utterances that are still going on", async () => {
+  const { receiver, speaking, streams } = createFakeReceiver();
+  let nowMs = Date.parse("2026-12-20T00:00:00.000Z");
+  const handle = attachVoiceLogger(receiver, {
+    silenceTimeoutMs: 1000,
+    resolveSpeakerName: () => "Aさん",
+    writeLine: () => {},
+    onUtterance: () => {},
+    now: () => new Date(nowMs),
+  });
+  assert.deepEqual(handle.snapshotActiveSpeech(3, 300), []);
+
+  speaking.emit("start", "u1");
+  const stream = streams.get("u1")!;
+  for (const frame of encodeSilenceAndToneFrames(5)) {
+    stream.write(frame);
+  }
+  await flushAsync();
+
+  const frameBytes = OPUS_FRAME_SIZE * OPUS_CHANNELS * 2;
+  const [whole] = handle.snapshotActiveSpeech(3, 300);
+  assert.equal(whole?.speaker, "Aさん (u1)");
+  assert.equal(whole?.pcm48kMono.length, frameBytes * 5);
+  const [tail] = handle.snapshotActiveSpeech(0.04, 300);
+  assert.equal(tail?.pcm48kMono.length, frameBytes * 2);
+
+  // A voice that stopped a while ago no longer overlaps anything.
+  nowMs += 400;
+  assert.deepEqual(handle.snapshotActiveSpeech(3, 300), []);
+
+  handle.stop();
+  assert.deepEqual(handle.snapshotActiveSpeech(3, 300), []);
+});

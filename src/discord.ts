@@ -22,6 +22,7 @@ import {
   type Message,
   type VoiceBasedChannel,
 } from "discord.js";
+import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
@@ -510,15 +511,15 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     const playback = createDiscordAudioPlayback(connection, (error) => {
       log("ERROR", `audio player error: ${error.message}`);
     });
-    let interruptSpeaker = (): boolean => false;
+    let handleSustainedVoice = (): void => {};
+    let playbackCount = 0;
+    let playbackId: number | null = null;
     const floorDetector = createVoiceFloorDetector({
       quietGapMs: config.voiceQuietGapMs,
       maxHoldMs: config.voiceHoldMaxMs,
       bargeInMs: config.voiceBargeInMs,
       onBargeIn: () => {
-        if (interruptSpeaker()) {
-          log("BARGE", "yielded to speaker");
-        }
+        handleSustainedVoice();
       },
     });
     let replyMs = 0;
@@ -533,6 +534,8 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       onStart: (text, synthesisMs) => {
         const silenceMs = floorDetector.getSilenceMs();
         floorDetector.setPlaying(true);
+        playbackCount += 1;
+        playbackId = playbackCount;
         recordSpokenReply(text);
         log("REPLY", text);
         const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)}s`;
@@ -540,6 +543,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
         log("SPEAK", `started delay=${delay} reply=${seconds(replyMs)} tts=${seconds(synthesisMs)}`);
       },
       onPlaybackEnd: () => {
+        playbackId = null;
         floorDetector.setPlaying(false);
       },
       onDrop: (text, reason) => {
@@ -553,7 +557,6 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
         log("ERROR", `speech playback failed: ${message}`);
       },
     });
-    interruptSpeaker = () => speaker.interrupt();
 
     const responder = createConversationResponder({
       generator: replyGenerator,
@@ -649,6 +652,25 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
         return cachedMember?.displayName ?? client.users.cache.get(userId)?.username;
       },
     });
+
+    // Laughter is as loud and as long as speech, so only what was said tells them apart.
+    const bargeInConfirmer = createBargeInConfirmer({
+      snapshotActiveSpeech: (maxSeconds, recentMs) =>
+        logger.snapshotActiveSpeech(maxSeconds, recentMs),
+      transcribe: (pcm, signal) => transcriber.transcribe(pcm, signal),
+      getPlaybackId: () => playbackId,
+      interrupt: () => speaker.interrupt(),
+      onYield: (reason) => {
+        log("BARGE", reason === "speech" ? "yielded to speaker" : `yielded to speaker (${reason})`);
+      },
+      onIgnore: (speakers) => {
+        log("BARGE", `kept talking over non-speech from ${speakers.join(", ")}`);
+      },
+      signal: abortController.signal,
+    });
+    handleSustainedVoice = () => {
+      void bargeInConfirmer.handleSustainedVoice();
+    };
 
     activeSession = {
       guildId: guild.id,
