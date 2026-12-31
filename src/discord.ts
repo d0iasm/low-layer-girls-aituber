@@ -634,6 +634,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     let replyMs = 0;
     let notifySpeakerIdle = (): void => {};
     let recordSpokenReply = (_text: string): void => {};
+    let recordInterruptedReply = (_text: string, _playedMs: number): string | null => null;
     const speaker = createVoiceSpeaker({
       synthesizer: speechSynthesizer,
       playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
@@ -651,9 +652,15 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
         const delay = silenceMs === null ? "n/a" : seconds(silenceMs);
         log("SPEAK", `started delay=${delay} reply=${seconds(replyMs)} tts=${seconds(synthesisMs)}`);
       },
-      onPlaybackEnd: () => {
+      onPlaybackEnd: (interrupted, text, playedMs) => {
         playbackId = null;
         floorDetector.setPlaying(false);
+        if (interrupted) {
+          const spoken = recordInterruptedReply(text, playedMs);
+          if (spoken !== null) {
+            log("CUT", `after ${(playedMs / 1000).toFixed(2)}s, said about "${spoken}"`);
+          }
+        }
       },
       onDrop: (text, reason) => {
         log("DROP", `(${reason}) ${text}`);
@@ -698,6 +705,8 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     });
     notifySpeakerIdle = () => responder.notifySpeakerIdle();
     recordSpokenReply = (text) => responder.recordSpokenReply(text);
+    recordInterruptedReply = (text, playedMs) =>
+      responder.recordInterruptedReply(text, playedMs, text !== CHAT_LOOK_FILLER);
 
     ignoreUnreadablePackets(connection.receiver);
     const logger = attachVoiceLogger(connection.receiver, {
