@@ -301,16 +301,16 @@ export function createChatFeed(options: ChatFeedOptions = {}): ChatFeed {
       }
       return posts
         .map((post) => {
-          const time = post.timestamp.toISOString().slice(11, 19);
+          const time = `${post.timestamp.toISOString().slice(11, 19)}Z] #${post.channelName}`;
           if (post.hidden) {
-            return `[${time}Z] ${post.authorName}:（中身が見えない投稿。あなたへのメンションを付けて貼り直してもらうと見える）`;
+            return `[${time} ${post.authorName}:（中身が見えない投稿。あなたへのメンションを付けて貼り直してもらうと見える）`;
           }
           const text = post.text.trim() === "" ? "" : ` ${oneLine(post.text, MAX_INLINE_TEXT_CHARS)}`;
           const files =
             post.attachments.length === 0
               ? ""
               : ` ［添付: ${post.attachments.map(describeAttachment).join(" / ")}］`;
-          return `[${time}Z] ${post.authorName}:${text}${files}`;
+          return `[${time} ${post.authorName}:${text}${files}`;
         })
         .join("\n");
     },

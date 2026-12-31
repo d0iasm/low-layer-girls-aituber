@@ -7,7 +7,7 @@ import {
   type ChatContentPart,
 } from "./chatFeed.js";
 import { loadConfig } from "./config.js";
-import { hasMessageContentAccess } from "./discord.js";
+import { formatChatChannelList, hasMessageContentAccess } from "./discord.js";
 import {
   createConversationResponder,
   formatConversationPrompt,
@@ -83,7 +83,7 @@ test("chat feed lists recent posts, prefetches images, and loads attachments on 
   assert.deepEqual(calls, [`${CDN}/a.png`]);
 
   const index = feed.formatIndex()!;
-  assert.match(index, /^\[11:59:00Z\] hikalium: アバター候補 だよ ［添付: F1 a\.png（画像 512x768, 2KB）/);
+  assert.match(index, /^\[11:59:00Z\] #main hikalium: アバター候補 だよ ［添付: F1 a\.png（画像 512x768, 2KB）/);
   assert.match(index, /F2 notes\.txt（テキストファイル, 1KB）/);
   assert.match(index, /F3 noa\.vrm（開けない形式, 4\.8MB）/);
 
@@ -231,8 +231,19 @@ test("responder opens attachments only when the model asks, and never speaks the
     attachments: [],
     hidden: true,
   });
-  assert.match(hiddenFeed.formatIndex()!, /hikalium:（中身が見えない投稿/);
+  assert.match(hiddenFeed.formatIndex()!, /#一般 hikalium:（中身が見えない投稿/);
   assert.deepEqual(hiddenFeed.resolveRefs(["F1"]), []);
+});
+
+test("formatChatChannelList names the channels the AI can read", () => {
+  assert.equal(
+    formatChatChannelList([
+      { name: "一般", kind: "text", current: false },
+      { name: "main", kind: "voice", current: true },
+    ]),
+    "あなたが読めるチャンネル: #一般（テキストチャンネル） / #main（ボイスチャンネル付属のチャット、いま参加中）",
+  );
+  assert.equal(formatChatChannelList([]), "あなたが読めるチャンネル: なし");
 });
 
 test("message content access and chat channel config", () => {

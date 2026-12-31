@@ -210,6 +210,27 @@ export function hasMessageContentAccess(applicationFlags: number): boolean {
   );
 }
 
+export interface ChatChannelSummary {
+  name: string;
+  kind: "text" | "voice";
+  /** True for the voice channel the bot is in right now. */
+  current: boolean;
+}
+
+export function formatChatChannelList(channels: readonly ChatChannelSummary[]): string {
+  if (channels.length === 0) {
+    return "あなたが読めるチャンネル: なし";
+  }
+  const labels = channels.map((channel) => {
+    const kind =
+      channel.kind === "text"
+        ? "テキストチャンネル"
+        : `ボイスチャンネル付属のチャット${channel.current ? "、いま参加中" : ""}`;
+    return `#${channel.name}（${kind}）`;
+  });
+  return `あなたが読めるチャンネル: ${labels.join(" / ")}`;
+}
+
 async function fetchMessageContentAccess(config: AppConfig): Promise<boolean> {
   const rest = new REST({ version: "10" }).setToken(config.discordToken);
   const application = (await rest.get(Routes.currentApplication())) as { flags?: number };
@@ -414,6 +435,46 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     log("CHAT", `checked ${found} earlier post(s) in ${fetchedChannels} channel(s)`);
   };
 
+  const listChatChannels = (): ChatChannelSummary[] => {
+    const guild = client.guilds.cache.get(config.discordGuildId);
+    if (!guild) {
+      return [];
+    }
+    const channels: Array<ChatChannelSummary & { position: number }> = [];
+    for (const channel of guild.channels.cache.values()) {
+      if (!channel.isTextBased() || channel.isThread() || !isChatChannelWatched(channel.id)) {
+        continue;
+      }
+      if (!guild.members.me?.permissionsIn(channel).has(PermissionFlagsBits.ViewChannel)) {
+        continue;
+      }
+      channels.push({
+        name: channel.name,
+        kind: channel.isVoiceBased() ? "voice" : "text",
+        current: channel.id === activeSession?.channelId,
+        position: channel.rawPosition,
+      });
+    }
+    return channels
+      .sort((a, b) => Number(a.kind === "voice") - Number(b.kind === "voice") || a.position - b.position)
+      .slice(0, 20);
+  };
+
+  /** The chat as the reply model sees it: the channel list first, then the recent posts. */
+  const chatContext = {
+    formatIndex: (): string => {
+      const posts =
+        chatFeed.formatIndex() ??
+        (canReadAllPosts
+          ? "（投稿はまだない）"
+          : "（あなたに見える投稿はまだない。あなたへのメンションが付いた投稿だけ見える）");
+      return `${formatChatChannelList(listChatChannels())}\n${posts}`;
+    },
+    resolveRefs: (refs: readonly string[]) => chatFeed.resolveRefs(refs),
+    loadAttachments: (refs: readonly string[], signal?: AbortSignal) =>
+      chatFeed.loadAttachments(refs, signal),
+  };
+
   let activeSession: ActiveVoiceSession | null = null;
   let pendingConnection: VoiceConnection | null = null;
   let pausedChannelId: string | null = null;
@@ -565,7 +626,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       isSpeakerBusy: () => speaker.isBusy(),
       getFloorSilenceMs: () => floorDetector.getSilenceMs(),
       quietGapMs: config.voiceQuietGapMs,
-      chatContext: chatFeed,
+      chatContext,
       onChatLookStart: () => {
         speaker.speak(CHAT_LOOK_FILLER);
       },
