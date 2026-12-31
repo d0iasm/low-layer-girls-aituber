@@ -145,7 +145,7 @@ test("loadConfig validates required variables, Gemini defaults, and redaction", 
   assert.equal(config.geminiModel, "gemini-transcribe-1");
   assert.equal(config.geminiReplyModel, "gemini-3.5-flash-lite");
   assert.equal(config.geminiTtsModel, "gemini-3.8-flash-lite-tts");
-  assert.equal(config.geminiTtsVoice, "Kore");
+  assert.equal(config.geminiTtsVoice, "Leda");
   assert.equal(config.replyDebounceMs, 250);
   assert.equal(config.replyMaxWaitMs, 4000);
   assert.equal(config.voiceQuietGapMs, 450);

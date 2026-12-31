@@ -11,7 +11,7 @@ import {
 import { GoogleGenAI } from "@google/genai";
 
 export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts";
-export const DEFAULT_GEMINI_TTS_VOICE = "Kore";
+export const DEFAULT_GEMINI_TTS_VOICE = "Leda";
 export const DEFAULT_TTS_SAMPLE_RATE = 24_000;
 export const DISCORD_OUTPUT_SAMPLE_RATE = 48_000;
 export const DISCORD_OUTPUT_CHANNELS = 2;
