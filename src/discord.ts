@@ -264,6 +264,9 @@ async function registerGuildCommands(
   log: (tag: string, message: string) => void,
 ): Promise<void> {
   const rest = new REST({ version: "10" }).setToken(config.discordToken);
+  rest.on("rateLimited", ({ retryAfter, scope }) => {
+    log("WARN", `command registration is rate limited (${scope}), retrying in ${(retryAfter / 1000).toFixed(1)}s`);
+  });
   await rest.put(Routes.applicationGuildCommands(config.discordClientId, config.discordGuildId), {
     body: commandDefinitions,
   });
@@ -463,7 +466,12 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
         log("WARN", `could not read the input token limit of the reply model: ${message}`);
       });
   }
-  await registerGuildCommands(config, log);
+  // Not awaited: Discord keeps the commands of the last run, and restarting often can hold the
+  // registration back for half a minute, which must not keep the bot out of the voice channel.
+  registerGuildCommands(config, log).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    log("ERROR", `could not register /join and /leave: ${message}`);
+  });
 
   let canReadAllPosts = false;
   try {
