@@ -63,6 +63,8 @@ const ARM_STIFFNESS = 8;
 const SMILE_STIFFNESS = 10;
 const CHIN = { x: 447, y: 224, rx: 46, ry: 26, top: 200 };
 const FEET_Y = 1175;
+// A little below the collarbone, where the speech bubble goes.
+const CHEST = { x: 448, y: 318 };
 // What a view shows at least: the bust, from just above the hair.
 const BUST = { width: 540, height: 540, top: -18 };
 
@@ -240,6 +242,40 @@ export class Avatar2DView {
     const w = Math.max(BUST.width, BUST.height * aspect);
     // A tall panel keeps the top of the head where it is and shows more of the body below.
     return { x: this.meta.width / 2 - w / 2, y: BUST.top, w, h: w / aspect };
+  }
+
+  /** Where the chest is in the view, as fractions of its width and height (for the speech bubble). */
+  chestAnchor() {
+    if (!this.ready || this.width === 0) return null;
+    const view = this.frame();
+    return { x: (CHEST.x - view.x) / view.w, y: (CHEST.y - view.y) / view.h };
+  }
+
+  /**
+   * Where the mouth is in the view right now, as fractions of its width and height. It reads the
+   * deformed mesh, so it follows the head however the head is moved.
+   */
+  mouthAnchor() {
+    if (!this.ready || this.width === 0 || !this.rest || !this.positions) return null;
+    const { rest } = this;
+    const positions = this.positions.head;
+    const mouth = this.meta.mouth;
+    if (this.mouthVertex === undefined) {
+      let best = Infinity;
+      for (let k = 0; k < rest.length; k += 2) {
+        const distance = (rest[k] - mouth.x) ** 2 + (rest[k + 1] - mouth.y) ** 2;
+        if (distance < best) {
+          best = distance;
+          this.mouthVertex = k;
+        }
+      }
+    }
+    const k = this.mouthVertex;
+    const view = this.frame();
+    return {
+      x: (positions[k] + 1) / 2 + (mouth.x - rest[k]) / view.w,
+      y: (1 - positions[k + 1]) / 2 + (mouth.y - rest[k + 1]) / view.h,
+    };
   }
 
   /** Moves the mouth toward what the pose asks for, no faster than a mouth moves. */

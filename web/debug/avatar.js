@@ -20,6 +20,9 @@ import {
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { Avatar2DView } from "./avatar2d.js";
+import { createSpeechBubble } from "./speechBubble.js";
+import { createAvatarZoom } from "./avatarZoom.js";
+import { createAsmStream } from "./asmStream.js";
 import {
   VRMExpression,
   VRMExpressionMorphTargetBind,
@@ -40,6 +43,10 @@ const MODEL_POLL_MS = 10_000;
 // bot while the mouth is open counts as a stall. (A short limit would make the mouth flap between
 // the value and closed whenever updates arrive late: the tremor memelium fixed in 88b3f90.)
 const MOUTH_STALLED_MS = 1000;
+
+// Where the mouth is on a head, as fractions of the height from the head bone to the crown.
+const MOUTH_HEIGHT = 0.135;
+const MOUTH_DEPTH = 0.42;
 
 const mix = (a, b, t) => a + (b - a) * t;
 const clamp = (x, limit = 1) => Math.max(-limit, Math.min(limit, x));
@@ -110,6 +117,13 @@ function preparePortrait(vrm) {
     height: span * 1.16,
     headWidth: eyeDistance > 0 ? eyeDistance * 3 : span * 0.46,
     origin: vrm.scene.position.clone(),
+    // A little below the collarbone, where the speech bubble goes.
+    chest: new Vector3(head.x, shoulders.y - span * 0.13, head.z),
+    // The mouth as a point that moves with the head bone: on the front of the face, a little
+    // above the base of the skull. Used by effects that come out of the mouth.
+    mouth: rig
+      .getRawBoneNode("head")
+      .worldToLocal(new Vector3(head.x, head.y + (crown - head.y) * MOUTH_HEIGHT, head.z + (crown - head.y) * MOUTH_DEPTH)),
   };
 }
 
@@ -305,6 +319,7 @@ class AvatarView {
     this.portrait = { center: new Vector3(), height: 1, headWidth: 1, origin: new Vector3() };
     this.angles = new Euler(0, 0, 0, "YXZ");
     this.rotation = new Quaternion();
+    this.mouthPoint = new Vector3();
     this.generation = 0;
     this.aspect = 1;
     this.width = 0;
@@ -366,6 +381,25 @@ class AvatarView {
     camera.near = 0;
     camera.far = 6 * height;
     camera.updateProjectionMatrix();
+  }
+
+  /** Where the chest is in the view, as fractions of its width and height (for the speech bubble). */
+  chestAnchor() {
+    const { chest } = this.portrait;
+    if (!this.avatar || !chest || this.width === 0) return null;
+    const camera = this.camera;
+    return {
+      x: 0.5 + (chest.x - camera.position.x) / (camera.right - camera.left),
+      y: 0.5 - (chest.y - camera.position.y) / (camera.top - camera.bottom),
+    };
+  }
+
+  /** Where the mouth is in the view right now, as fractions of its width and height. */
+  mouthAnchor() {
+    const head = this.avatar?.humanoid.getRawBoneNode("head");
+    if (!head || !this.portrait.mouth || this.width === 0) return null;
+    const point = head.localToWorld(this.mouthPoint.copy(this.portrait.mouth)).project(this.camera);
+    return { x: (point.x + 1) / 2, y: (1 - point.y) / 2 };
   }
 
   render(pose, delta) {
@@ -535,6 +569,17 @@ const delayEl = document.getElementById("avatar-delay");
 const delayOutEl = document.getElementById("avatar-delay-value");
 const testEl = document.getElementById("avatar-test");
 const kindEl = document.getElementById("avatar-kind");
+const viewEl = document.getElementById("avatar-view");
+const MAX_CANVAS_PIXELS = 3200;
+const zoom = createAvatarZoom({
+  stage,
+  content: viewEl,
+  ignore: "#avatar-tools",
+  zoomIn: document.getElementById("avatar-zoom-in"),
+  zoomOut: document.getElementById("avatar-zoom-out"),
+  reset: document.getElementById("avatar-zoom-reset"),
+  label: document.getElementById("avatar-zoom-value"),
+});
 
 // Each kind of avatar keeps its own message, and only the one on screen shows it.
 const messages = { "2d": "", "3d": "" };
@@ -647,15 +692,29 @@ function showSpeech(state, text) {
   speechEl.textContent = text;
 }
 let testing = false;
+// The bubble follows the same delay as the mouth, so the words appear when they are heard.
+const bubble = createSpeechBubble({
+  element: document.getElementById("avatar-bubble"),
+  textElement: document.getElementById("avatar-bubble-text"),
+  toggle: document.getElementById("avatar-bubble-toggle"),
+});
 function connect() {
   const source = new EventSource("api/avatar/stream");
   source.addEventListener("speech", (event) => {
     if (testing) return;
-    const { speaking } = JSON.parse(event.data);
+    const { speaking, text } = JSON.parse(event.data);
     motion.push({ type: "speech", speaking }, performance.now() + delayMs);
     setTimeout(() => {
-      if (!testing) showSpeech(speaking ? "speaking" : "quiet", speaking ? "発話中" : "待機中");
+      if (testing) return;
+      showSpeech(speaking ? "speaking" : "quiet", speaking ? "発話中" : "待機中");
+      if (speaking) bubble.start(text);
+      else bubble.stop();
     }, delayMs);
+  });
+  source.addEventListener("caption", (event) => {
+    if (testing) return;
+    const { chars } = JSON.parse(event.data);
+    setTimeout(() => { if (!testing) bubble.progress(chars); }, delayMs);
   });
   source.addEventListener("mouth", (event) => {
     if (testing) return;
@@ -664,7 +723,10 @@ function connect() {
   });
   source.onerror = () => {
     // EventSource reconnects by itself; until then nothing is known about the voice.
-    if (!testing) motion.reset();
+    if (!testing) {
+      motion.reset();
+      bubble.reset();
+    }
     showSpeech("closed", "切断");
   };
 }
@@ -680,7 +742,10 @@ testEl.addEventListener("click", () => {
   const order = [0, 1, 2, 3, 4];
   const syllableMs = 420;
   motion.push({ type: "speech", speaking: true }, start);
+  const sample = "あいうえお";
+  setTimeout(() => bubble.start(sample), 100);
   order.forEach((vowel, index) => {
+    setTimeout(() => bubble.progress(index + 1), 100 + index * syllableMs);
     for (let ms = 0; ms < syllableMs; ms += 20) {
       const envelope = ms < 300 ? Math.min(1, ms / 60) * (0.75 + 0.25 * Math.cos(ms / 50)) : 0;
       motion.push(
@@ -693,6 +758,7 @@ testEl.addEventListener("click", () => {
   motion.push({ type: "speech", speaking: false }, end);
   setTimeout(() => {
     testing = false;
+    bubble.stop();
     showSpeech("quiet", "待機中");
   }, end - performance.now() + 50);
 });
@@ -700,13 +766,18 @@ testEl.addEventListener("click", () => {
 // --- drawing
 if (view || view2d) {
   const fit = () => {
-    const ratio = Math.min(2, window.devicePixelRatio || 1);
-    const width = Math.round(stage.clientWidth * ratio);
-    const height = Math.round(stage.clientHeight * ratio);
+    // The canvases follow the zoomed element, so a magnified avatar is drawn with more pixels, up
+    // to a limit that keeps a large zoom from costing too much.
+    const ratio = Math.min(
+      Math.min(2, window.devicePixelRatio || 1),
+      MAX_CANVAS_PIXELS / Math.max(1, viewEl.clientWidth, viewEl.clientHeight),
+    );
+    const width = Math.round(viewEl.clientWidth * ratio);
+    const height = Math.round(viewEl.clientHeight * ratio);
     view?.resize(width, height);
     view2d?.resize(width, height);
   };
-  new ResizeObserver(fit).observe(stage);
+  new ResizeObserver(fit).observe(viewEl);
   fit();
   let previous = performance.now();
   let next = previous;
@@ -719,10 +790,40 @@ if (view || view2d) {
     previous = now;
     // Keep the motion state current even while the panel is hidden, so it never jumps.
     const pose = motion.sample(now);
-    if (!panel.hidden && stage.clientWidth > 0) (kind === "2d" ? view2d : view)?.render(pose, delta);
+    if (!panel.hidden && stage.clientWidth > 0) {
+      const shown = kind === "2d" ? view2d : view;
+      shown?.render(pose, delta);
+      // The bubble sits on the chest of whichever avatar is shown, in the zoomed element, so it
+      // stays there through zooming and dragging. The resting place, not the sway, to stay readable.
+      bubble.place(shown?.chestAnchor?.() ?? null, stage);
+      asm.update(now, shown?.mouthAnchor?.() ?? null, pose.open);
+    }
   };
   requestAnimationFrame(draw);
 }
 
 // For checks from the browser console and automated tests.
-window.noaAvatar = { motion, view, view2d };
+// --- assembly code streaming out of the mouth while speaking
+const asm = createAsmStream({
+  layer: document.getElementById("avatar-asm"),
+  toggle: document.getElementById("avatar-asm-toggle"),
+});
+
+// --- maximize: the panel alone on the whole screen, with its controls. Esc or the button returns.
+const maximizeEl = document.getElementById("avatar-maximize");
+function toggleMaximize() {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void panel.requestFullscreen?.().catch(() => {});
+}
+maximizeEl.addEventListener("click", toggleMaximize);
+stage.addEventListener("dblclick", (event) => {
+  if (!event.target.closest("#avatar-tools")) toggleMaximize();
+});
+document.addEventListener("fullscreenchange", () => {
+  const on = document.fullscreenElement === panel;
+  maximizeEl.textContent = on ? "元の大きさに戻す" : "最大化";
+  maximizeEl.setAttribute("aria-pressed", String(on));
+});
+if (!panel.requestFullscreen) maximizeEl.hidden = true;
+
+window.noaAvatar = { motion, view, view2d, zoom, bubble, asm };

@@ -21,6 +21,9 @@ const DEFAULT_AVATAR_SCRIPT_PATH = fileURLToPath(
 const AVATAR_2D_PARTS = ["body", "arms", "head", "blink", "happy", "nomouth"];
 const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type: string]> = [
   ["/avatar2d.js", "avatar2d.js", "text/javascript; charset=utf-8"],
+  ["/speechBubble.js", "speechBubble.js", "text/javascript; charset=utf-8"],
+  ["/avatarZoom.js", "avatarZoom.js", "text/javascript; charset=utf-8"],
+  ["/asmStream.js", "asmStream.js", "text/javascript; charset=utf-8"],
   ["/avatar2d/meta.json", "avatar2d/meta.json", "application/json; charset=utf-8"],
   ...AVATAR_2D_PARTS.map(
     (name) => [`/avatar2d/${name}.png`, `avatar2d/${name}.png`, "image/png"] as const,
@@ -273,7 +276,15 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
         const { type, ...data } = event;
         response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
       };
-      write({ type: "speech", speaking: avatar.feed.speaking });
+      const caption = avatar.feed.caption;
+      write({
+        type: "speech",
+        speaking: avatar.feed.speaking,
+        ...(caption ? { text: caption.text } : {}),
+      });
+      if (caption && caption.chars > 0) {
+        write({ type: "caption", chars: caption.chars });
+      }
       const unsubscribe = avatar.feed.subscribe(write);
       const keepalive = setInterval(() => response.write(": keepalive\n\n"), SSE_KEEPALIVE_MS);
       const close = (): void => {
