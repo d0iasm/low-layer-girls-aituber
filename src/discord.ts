@@ -5,7 +5,7 @@ import {
   joinVoiceChannel,
   type VoiceConnection,
 } from "@discordjs/voice";
-import type { AsmStream } from "./asmStream.js";
+import type { AsmStream, StageRequest } from "./asmStream.js";
 import { createMouthObserver, type AvatarFeed } from "./avatarFeed.js";
 import {
   ApplicationFlags,
@@ -914,9 +914,17 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       ...(asmStream
         ? {
             getStageStatus: () => asmStream.describe(),
-            onStageRequest: (request: { asm: boolean }) => {
-              const changed = asmStream.setEnabled(request.asm);
-              log("STAGE", `assembly effect ${request.asm ? "on" : "off"}${changed ? "" : " (already)"}`);
+            onStageRequest: (request: StageRequest) => {
+              const changes: string[] = [];
+              if (request.lang !== null) {
+                const changed = asmStream.setLanguage(request.lang);
+                changes.push(`language ${request.lang}${changed ? "" : " (already)"}`);
+              }
+              if (request.asm !== null) {
+                const changed = asmStream.setEnabled(request.asm);
+                changes.push(`${request.asm ? "on" : "off"}${changed ? "" : " (already)"}`);
+              }
+              log("STAGE", `code effect ${changes.join(", ")}`);
             },
           }
         : {}),

@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AsmStream } from "./asmStream.js";
+import { isCodeLanguage } from "./codePrograms.js";
 import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
 
@@ -277,13 +278,22 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
         sendText(response, 400, "bad request");
         return;
       }
-      const wanted = (body as { asm?: unknown } | null)?.asm;
-      if (typeof wanted !== "boolean") {
+      const { asm: wanted, lang } = (body ?? {}) as { asm?: unknown; lang?: unknown };
+      if (
+        (wanted === undefined && lang === undefined) ||
+        (wanted !== undefined && typeof wanted !== "boolean") ||
+        (lang !== undefined && !isCodeLanguage(lang))
+      ) {
         sendText(response, 400, "bad request");
         return;
       }
-      asm.setEnabled(wanted);
-      sendJson(response, 200, { asm: asm.enabled });
+      if (isCodeLanguage(lang)) {
+        asm.setLanguage(lang);
+      }
+      if (typeof wanted === "boolean") {
+        asm.setEnabled(wanted);
+      }
+      sendJson(response, 200, { asm: asm.enabled, lang: asm.language });
     });
   }
   if (avatar) {
@@ -352,6 +362,11 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
       }
       if (avatar.feed.effects) {
         write({ type: "effects", ...avatar.feed.effects });
+      }
+      // What has piled up so far, so that a page opened in the middle of a program shows it.
+      const board = avatar.asm?.snapshot();
+      if (board) {
+        response.write(`event: codeState\ndata: ${JSON.stringify(board)}\n\n`);
       }
       const unsubscribe = avatar.feed.subscribe(write);
       const keepalive = setInterval(() => response.write(": keepalive\n\n"), SSE_KEEPALIVE_MS);

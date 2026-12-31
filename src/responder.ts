@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { normalizeAttachmentRef, type ChatContentPart } from "./chatFeed.js";
-import { parseStageDirective } from "./asmStream.js";
+import { parseStageDirective, soundsLikeStopRequest, type StageRequest } from "./asmStream.js";
 import { DEFAULT_POST_SPEECH, parseFileDirective, type FileRequest } from "./fileShare.js";
 import { formatJapanDate, formatJapanTime } from "./japanTime.js";
 
@@ -107,7 +107,7 @@ export interface ConversationResponderOptions {
   /** The stage effects of the avatar as the model should know them, as a prompt section. */
   getStageStatus?: () => string;
   /** Called just before `onReply` when the reply asks to switch the assembly code effect. */
-  onStageRequest?: (request: { asm: boolean }) => void;
+  onStageRequest?: (request: StageRequest) => void;
   onReply: (reply: string, generationMs: number) => void;
   onSkip?: () => void;
   onError: (error: unknown) => void;
@@ -418,12 +418,22 @@ export function createConversationResponder(
           }
         }
       }
-      let stageRequest: { asm: boolean } | null = null;
+      let stageRequest: StageRequest | null = null;
       if (reply !== null) {
         // Like a file directive, a stage directive is never spoken.
         const staged = parseStageDirective(reply);
-        if (staged.asm !== null) {
-          stageRequest = options.getStageStatus && options.onStageRequest ? { asm: staged.asm } : null;
+        // The effect is switched off only when someone asked: the model sometimes appends the
+        // off directive to "it is already on".
+        const unasked =
+          staged.asm === false &&
+          !newEntries.some((entry) => entry.role === "user" && soundsLikeStopRequest(entry.text));
+        if (staged.asm !== null && !unasked) {
+          stageRequest =
+            options.getStageStatus && options.onStageRequest
+              ? { asm: staged.asm, lang: staged.lang }
+              : null;
+        }
+        if (staged.reply !== reply) {
           reply = staged.reply === "" ? (stageRequest ? DEFAULT_STAGE_SPEECH : null) : staged.reply;
         }
       }
