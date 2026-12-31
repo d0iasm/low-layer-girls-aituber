@@ -1096,8 +1096,9 @@ export class Avatar2DView {
         // How near the arm is to level, or above it. The drawing of the arm fades out where it
         // meets the body, short of the hood: for such an arm that end is taken in toward the body.
         rise: kind === "out" ? rises[i] : 0,
-        // (the hanging drawing has the top of the shoulder in it, which goes up with the body's)
-        liftWhole: kind === "down",
+        // (the hanging drawing has the top of the shoulder in it, which goes up just as the body
+        // under it does: lifted more, its end by the hood would stand out of the body there)
+        liftAsBody: kind === "down",
         downAxis: [sign * part.upperAxis[1], -part.upperAxis[0]],
         axis: [sign * part.foreAxis[0], part.foreAxis[1]],
         bendAxis: [sign * part.bendAxis[0], part.bendAxis[1]],
@@ -1262,7 +1263,7 @@ export class Avatar2DView {
       const whole = upper * set.shoulderTurn;
       if (whole !== 0) [x, y] = turn(x, y, shoulder, Math.cos(whole), Math.sin(whole));
       x += set.move[0] * upper;
-      y += set.move[1] * upper - set.lift * (set.liftWhole ? 1 : smooth(-40, 10, weights.shoulderAlong[index]));
+      y += set.move[1] * upper - set.lift * (set.liftAsBody ? smooth(26, 72, Math.abs(points[2 * index] - this.rig.center)) * smooth(NECK.y - 22, NECK.y + 8, points[2 * index + 1]) : smooth(-40, 10, weights.shoulderAlong[index]));
       return [x, y];
     };
     // Where the outline of a drawing of the arm is when the arm is held straight: for each point
