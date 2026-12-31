@@ -64,9 +64,20 @@
   #side-toggle { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; cursor: pointer; }
   #avatar-panel {
     flex: none; width: min(360px, 40vw); display: flex; flex-direction: column;
-    background: var(--panel); border-left: 1px solid var(--line);
+    background: var(--panel); min-width: 0;
   }
   #avatar-panel[hidden] { display: none; }
+  #avatar-splitter {
+    flex: none; width: 9px; margin: 0 -4px; z-index: 5; cursor: col-resize; touch-action: none;
+    background: linear-gradient(to right, transparent 3px, var(--line) 3px, var(--line) 6px, transparent 6px);
+  }
+  #avatar-splitter:hover, #avatar-splitter[data-dragging], #avatar-splitter:focus-visible {
+    background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 7px, transparent 7px);
+    outline: none;
+  }
+  #avatar-splitter[hidden], body[data-tab="avatar"] #avatar-splitter { display: none; }
+  body[data-split-dragging] { cursor: col-resize; user-select: none; }
+  body[data-split-dragging] #avatar-stage { pointer-events: none; }
   #avatar-stage {
     flex: 1; min-height: 0; position: relative; overflow: hidden;
     background: linear-gradient(var(--stage-top), var(--stage-bottom));
@@ -138,7 +149,7 @@
   #avatar-tools button:disabled { opacity: 0.45; cursor: default; }
   #avatar-zoom-in, #avatar-zoom-out { font-size: 18px !important; padding: 0 !important; }
   #avatar-zoom-value { min-width: 5ch; text-align: center; }
-  #avatar-panel:fullscreen { width: 100vw; height: 100vh; border: 0; }
+  #avatar-panel:fullscreen { width: 100vw !important; height: 100vh; }
   #avatar-bar input[type="range"] { width: 110px; }
   #avatar-bar button, #avatar-bar select {
     font: inherit; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px;
@@ -146,7 +157,7 @@
   }
   body[data-tab="avatar"] .toolbar, body[data-tab="avatar"] #log-pane,
   body[data-tab="avatar"] #side-toggle { display: none; }
-  body[data-tab="avatar"] #avatar-panel { flex: 1; width: auto; border-left: 0; }
+  body[data-tab="avatar"] #avatar-panel { flex: 1; width: auto !important; }
   /* ?avatar=only: nothing but the avatar on a transparent page, for capturing in OBS. */
   body[data-only] { background: transparent; }
   body[data-only] header, body[data-only] #avatar-bar, body[data-only] #avatar-tools { display: none; }
@@ -200,6 +211,9 @@
     <div id="log" role="log" aria-live="off"><div id="empty">ログを待っています…</div></div>
     <button id="follow" type="button" hidden>↓ 最新へ</button>
   </div>
+  <!-- ログとアバターの境界。ドラッグで幅の比率を変え、ダブルクリックで初期の比率に戻す -->
+  <div id="avatar-splitter" role="separator" aria-orientation="vertical" aria-label="ログとアバターの境界" tabindex="0"
+       title="ドラッグで幅を変更（ダブルクリックで元に戻す）"></div>
   <!-- アバター（web/debug/avatar.js）。ログのタブでは横に、アバターのタブでは全面に表示する -->
   <aside id="avatar-panel" aria-label="アバター">
     <div id="avatar-stage">
@@ -213,12 +227,12 @@
         <div id="avatar-bubble" hidden><div id="avatar-bubble-text"></div></div>
       </div>
       <div id="avatar-message" hidden></div>
-      <div id="avatar-tools" title="ホイールで拡大・縮小、ドラッグで移動、ダブルクリックで最大化">
+      <div id="avatar-tools" title="ホイールで拡大・縮小、ドラッグで移動">
         <button id="avatar-zoom-out" type="button" aria-label="縮小" title="縮小">−</button>
         <span id="avatar-zoom-value"></span>
         <button id="avatar-zoom-in" type="button" aria-label="拡大" title="拡大">＋</button>
         <button id="avatar-zoom-reset" type="button" title="倍率と位置を元に戻す">元に戻す</button>
-        <button id="avatar-maximize" type="button" aria-pressed="false" title="画面いっぱいに表示（Escで戻る）">最大化</button>
+        <button id="avatar-maximize" type="button" aria-pressed="false" title="アバターだけを全画面で表示（Escで戻る）">全画面</button>
       </div>
     </div>
     <div id="avatar-bar">
@@ -259,7 +273,70 @@ function selectTab(tab) {
   document.body.dataset.tab = tab;
   for (const button of tabButtons) button.setAttribute("aria-selected", String(button.dataset.tab === tab));
   avatarPanel.hidden = tab === "log" && !sideAvatarEl.checked;
+  splitterEl.hidden = avatarPanel.hidden;
 }
+
+// The border between the log and the avatar: drag it to give either side almost the whole window.
+// The share of the avatar is remembered; a double click goes back to the initial width.
+const SPLIT_KEY = "noa-debug-avatar-share";
+const SPLIT_MIN_PX = 48;
+const splitterEl = document.getElementById("avatar-splitter");
+const mainEl = document.querySelector("main");
+function applyShare(share) {
+  avatarPanel.style.width = share === null ? "" : `${(share * 100).toFixed(2)}%`;
+}
+function clampShare(share) {
+  const width = mainEl.clientWidth || 1;
+  const min = Math.min(0.5, SPLIT_MIN_PX / width);
+  return Math.max(min, Math.min(1 - min, share));
+}
+function saveShare(share) {
+  try {
+    if (share === null) localStorage.removeItem(SPLIT_KEY);
+    else localStorage.setItem(SPLIT_KEY, String(share));
+  } catch {}
+}
+{
+  let saved = NaN;
+  try { saved = Number(localStorage.getItem(SPLIT_KEY) ?? NaN); } catch {}
+  if (Number.isFinite(saved) && saved > 0 && saved < 1) applyShare(saved);
+}
+let splitDrag = null;
+splitterEl.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  splitDrag = { id: event.pointerId, share: null };
+  splitterEl.setPointerCapture(event.pointerId);
+  splitterEl.dataset.dragging = "";
+  document.body.dataset.splitDragging = "";
+});
+splitterEl.addEventListener("pointermove", (event) => {
+  if (!splitDrag || event.pointerId !== splitDrag.id) return;
+  const box = mainEl.getBoundingClientRect();
+  splitDrag.share = clampShare((box.right - event.clientX) / box.width);
+  applyShare(splitDrag.share);
+});
+function endSplitDrag(event) {
+  if (!splitDrag || event.pointerId !== splitDrag.id) return;
+  if (splitDrag.share !== null) saveShare(splitDrag.share);
+  splitDrag = null;
+  delete splitterEl.dataset.dragging;
+  delete document.body.dataset.splitDragging;
+}
+splitterEl.addEventListener("pointerup", endSplitDrag);
+splitterEl.addEventListener("pointercancel", endSplitDrag);
+splitterEl.addEventListener("dblclick", () => { applyShare(null); saveShare(null); });
+splitterEl.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const share = clampShare(avatarPanel.offsetWidth / (mainEl.clientWidth || 1) + (event.key === "ArrowLeft" ? 0.03 : -0.03));
+  applyShare(share);
+  saveShare(share);
+});
+// Keep both sides reachable when the window gets narrower.
+window.addEventListener("resize", () => {
+  if (avatarPanel.style.width) applyShare(clampShare(parseFloat(avatarPanel.style.width) / 100));
+});
 for (const button of tabButtons) {
   button.addEventListener("click", () => {
     try { localStorage.setItem(TAB_KEY, button.dataset.tab); } catch {}
