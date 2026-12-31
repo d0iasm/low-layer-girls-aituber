@@ -4,10 +4,12 @@
 # Safe to run from several places at once: only one restart runs at a time, changes that arrive
 # while it waits go into the same restart, and whoever finds their version already running is done.
 # It waits for a lull in the conversation before it stops the bot.
+# When Noa is stopped it does nothing, so that a deploy never brings her back after a person ended her.
 #
-# Usage: scripts/restart-noa.sh [--now] [--force]
+# Usage: scripts/restart-noa.sh [--now] [--force] [--start]
 #   --now    do not wait for a lull or for the time since the last restart
 #   --force  restart even when this version is already running
+#   --start  start Noa when she is stopped (only when a person asked for it)
 set -euo pipefail
 
 UNIT=noa-bot
@@ -17,12 +19,13 @@ REPLY_QUIET=20    # seconds after Noa started a reply, since its end is not logg
 MAX_WAIT=180      # seconds to wait for a lull before restarting anyway
 START_TIMEOUT=60
 
-now=0 force=0
+now=0 force=0 start=0
 for arg in "$@"; do
   case "$arg" in
     --now) now=1 ;;
     --force) force=1 ;;
-    *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
+    --start) start=1 ;;
+    *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
   esac
 done
 
@@ -68,6 +71,17 @@ seconds_until_lull() {
       }'
 }
 
+exit_if_stopped() {
+  case "$(systemctl --user show "$UNIT" -p ActiveState --value)" in
+    inactive | failed)
+      [ "$start" = 0 ] || return 0
+      echo "ノアは停止中なので、起動しません。人から起動を頼まれたときだけ --start を付けてください。"
+      exit 0
+      ;;
+  esac
+}
+
+exit_if_stopped
 if [ "$force" = 0 ] && is_current; then
   echo "この版 ($(git log -1 --format='%h %s')) はもう動いています。再起動は不要です。"
   exit 0
@@ -100,6 +114,7 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 commit=$(git rev-parse HEAD)
 npm run --silent build
+exit_if_stopped # she may have been stopped while this waited
 
 node_path=$(readlink -f "$(command -v node)")
 stopped=$(date +%s.%N)
