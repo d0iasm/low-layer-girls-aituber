@@ -45,6 +45,8 @@ const HEAD_LIMIT = { yaw: 0.2, pitch: 0.12, roll: 0.1 };
 const HEAD_STIFFNESS = 9;
 const CHIN = { x: 447, y: 224, rx: 46, ry: 26, top: 200 };
 const FEET_Y = 1175;
+// A little below the collarbone, where the speech bubble goes.
+const CHEST = { x: 448, y: 318 };
 // What a view shows at least: the bust, from just above the hair.
 const BUST = { width: 540, height: 540, top: -18 };
 
@@ -168,6 +170,13 @@ export class Avatar2DView {
     const w = Math.max(BUST.width, BUST.height * aspect);
     // A tall panel keeps the top of the head where it is and shows more of the body below.
     return { x: this.meta.width / 2 - w / 2, y: BUST.top, w, h: w / aspect };
+  }
+
+  /** Where the chest is in the view, as fractions of its width and height (for the speech bubble). */
+  chestAnchor() {
+    if (!this.ready || this.width === 0) return null;
+    const view = this.frame();
+    return { x: (CHEST.x - view.x) / view.w, y: (CHEST.y - view.y) / view.h };
   }
 
   /** Moves the mouth toward what the pose asks for, no faster than a mouth moves. */

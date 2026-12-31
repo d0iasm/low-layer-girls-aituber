@@ -112,6 +112,8 @@ function preparePortrait(vrm) {
     height: span * 1.16,
     headWidth: eyeDistance > 0 ? eyeDistance * 3 : span * 0.46,
     origin: vrm.scene.position.clone(),
+    // A little below the collarbone, where the speech bubble goes.
+    chest: new Vector3(head.x, shoulders.y - span * 0.13, head.z),
   };
 }
 
@@ -370,6 +372,17 @@ class AvatarView {
     camera.updateProjectionMatrix();
   }
 
+  /** Where the chest is in the view, as fractions of its width and height (for the speech bubble). */
+  chestAnchor() {
+    const { chest } = this.portrait;
+    if (!this.avatar || !chest || this.width === 0) return null;
+    const camera = this.camera;
+    return {
+      x: 0.5 + (chest.x - camera.position.x) / (camera.right - camera.left),
+      y: 0.5 - (chest.y - camera.position.y) / (camera.top - camera.bottom),
+    };
+  }
+
   render(pose, delta) {
     const vrm = this.avatar;
     if (!vrm || this.width === 0) return;
@@ -540,6 +553,7 @@ const MAX_CANVAS_PIXELS = 3200;
 const zoom = createAvatarZoom({
   stage,
   content: viewEl,
+  ignore: "#avatar-tools",
   zoomIn: document.getElementById("avatar-zoom-in"),
   zoomOut: document.getElementById("avatar-zoom-out"),
   reset: document.getElementById("avatar-zoom-reset"),
@@ -755,10 +769,33 @@ if (view || view2d) {
     previous = now;
     // Keep the motion state current even while the panel is hidden, so it never jumps.
     const pose = motion.sample(now);
-    if (!panel.hidden && stage.clientWidth > 0) (kind === "2d" ? view2d : view)?.render(pose, delta);
+    if (!panel.hidden && stage.clientWidth > 0) {
+      const shown = kind === "2d" ? view2d : view;
+      shown?.render(pose, delta);
+      // The bubble sits on the chest of whichever avatar is shown, in the zoomed element, so it
+      // stays there through zooming and dragging. The resting place, not the sway, to stay readable.
+      bubble.place(shown?.chestAnchor?.() ?? null, stage);
+    }
   };
   requestAnimationFrame(draw);
 }
 
 // For checks from the browser console and automated tests.
+// --- maximize: the panel alone on the whole screen, with its controls. Esc or the button returns.
+const maximizeEl = document.getElementById("avatar-maximize");
+function toggleMaximize() {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void panel.requestFullscreen?.().catch(() => {});
+}
+maximizeEl.addEventListener("click", toggleMaximize);
+stage.addEventListener("dblclick", (event) => {
+  if (!event.target.closest("#avatar-tools")) toggleMaximize();
+});
+document.addEventListener("fullscreenchange", () => {
+  const on = document.fullscreenElement === panel;
+  maximizeEl.textContent = on ? "元の大きさに戻す" : "最大化";
+  maximizeEl.setAttribute("aria-pressed", String(on));
+});
+if (!panel.requestFullscreen) maximizeEl.hidden = true;
+
 window.noaAvatar = { motion, view, view2d, zoom, bubble };

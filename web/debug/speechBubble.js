@@ -41,7 +41,30 @@ export function createSpeechBubble({ element, textElement, toggle }) {
   }
   draw();
 
+  let placed = "";
   return {
+    /**
+     * Puts the bubble at `anchor` ({x, y} as fractions of its parent), or at the default place.
+     * With `frame`, the element that clips the parent, the bubble is kept inside it sideways, so
+     * a zoomed or dragged avatar never pushes the words off the edge.
+     */
+    place(anchor, frame) {
+      if (anchor && frame && !element.hidden) {
+        const parent = element.offsetParent;
+        const width = element.offsetWidth;
+        const room = frame.clientWidth;
+        if (parent && parent.offsetWidth > 0 && room > 0) {
+          const margin = Math.min(6, Math.max(0, (room - width) / 2));
+          const wanted = parent.offsetLeft + anchor.x * parent.offsetWidth;
+          const center = Math.max(width / 2 + margin, Math.min(room - width / 2 - margin, wanted));
+          anchor = { x: (center - parent.offsetLeft) / parent.offsetWidth, y: anchor.y };
+        }
+      }
+      const key = anchor ? `${(anchor.x * 100).toFixed(1)}% ${(anchor.y * 100).toFixed(1)}%` : "";
+      if (key === placed) return;
+      placed = key;
+      [element.style.left, element.style.top] = anchor ? key.split(" ") : ["", ""];
+    },
     /** The AI starts to speak `text`. */
     start(text) {
       clearTimeout(hideTimer);

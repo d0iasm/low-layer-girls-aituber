@@ -14,7 +14,7 @@ const number = (value, fallback) => (Number.isFinite(Number(value)) && value !==
  * `scale` is the magnification; `x` and `y` shift the avatar right and down, in fractions of the
  * panel's width and height (0 keeps the middle of the avatar in the middle of the panel).
  */
-export function createAvatarZoom({ stage, content, zoomIn, zoomOut, reset, label }) {
+export function createAvatarZoom({ stage, content, zoomIn, zoomOut, reset, label, ignore }) {
   let state = { scale: 1, x: 0, y: 0 };
   const normalize = (value) => {
     const scale = clamp(number(value?.scale, 1), MIN_ZOOM, MAX_ZOOM);
@@ -65,7 +65,7 @@ export function createAvatarZoom({ stage, content, zoomIn, zoomOut, reset, label
 
   let drag = null;
   stage.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || (ignore && event.target.closest(ignore))) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, from: state };
     stage.setPointerCapture(event.pointerId);
     stage.dataset.dragging = "";
