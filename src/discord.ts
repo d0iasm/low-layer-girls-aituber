@@ -267,6 +267,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     apiKey: config.geminiApiKey,
     model: config.geminiTtsModel,
     voice: config.geminiTtsVoice,
+    volume: config.ttsVolumePercent / 100,
   });
   await registerGuildCommands(config, log);
 
@@ -389,6 +390,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       synthesizer: speechSynthesizer,
       playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
       waitForFloor: (signal) => floorDetector.waitForQuietFloor(signal),
+      leadInMs: config.ttsLeadInMs,
       stopPlayback: () => playback.stop(),
       onStart: (text, synthesisMs) => {
         const silenceMs = floorDetector.getSilenceMs();

@@ -146,6 +146,8 @@ test("loadConfig validates required variables, Gemini defaults, and redaction", 
   assert.equal(config.geminiReplyModel, "gemini-3.5-flash-lite");
   assert.equal(config.geminiTtsModel, "gemini-3.8-flash-lite-tts");
   assert.equal(config.geminiTtsVoice, "Leda");
+  assert.equal(config.ttsVolumePercent, 60);
+  assert.equal(config.ttsLeadInMs, 100);
   assert.equal(config.replyDebounceMs, 250);
   assert.equal(config.replyMaxWaitMs, 4000);
   assert.equal(config.voiceQuietGapMs, 450);
@@ -760,6 +762,72 @@ test("createVoiceSpeaker starts playback before synthesis finishes and reports m
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.match(String(errors[0]), /stream broke/);
   assert.equal(speaker.isBusy(), false);
+  speaker.stop();
+});
+
+test("createGeminiSpeechSynthesizer applies the configured volume and clips at full scale", async () => {
+  const samples = Buffer.alloc(480 * 2);
+  for (let index = 0; index < 480; index += 1) {
+    samples.writeInt16LE(index % 2 === 0 ? 10_000 : -30_000, index * 2);
+  }
+  const synthesize = (volume: number): Promise<Buffer> =>
+    readAll(
+      createGeminiSpeechSynthesizer({
+        apiKey: "dummy",
+        model: "gemini-3.8-flash-lite-tts",
+        voice: "Leda",
+        volume,
+        createInteraction: async () =>
+          (async function* () {
+            yield {
+              event_type: "step.delta",
+              delta: { type: "audio", data: samples.toString("base64"), sample_rate: 48_000 },
+            };
+          })(),
+      }).synthesize("a"),
+    );
+
+  const quiet = await synthesize(0.5);
+  assert.equal(quiet.readInt16LE(0), 5_000);
+  assert.equal(quiet.readInt16LE(4), -15_000);
+  const loud = await synthesize(2);
+  assert.equal(loud.readInt16LE(0), 20_000);
+  assert.equal(loud.readInt16LE(4), -32_768);
+});
+
+test("createVoiceSpeaker plays lead-in silence before the reply and skips it when there is no audio", async () => {
+  const played: Buffer[] = [];
+  let chunks: Buffer[] = [];
+  const speaker = createVoiceSpeaker({
+    synthesizer: {
+      async *synthesize() {
+        yield* chunks;
+      },
+    },
+    async playPcm(pcm) {
+      const parts: Buffer[] = [];
+      for await (const chunk of pcm) {
+        parts.push(chunk as Buffer);
+      }
+      played.push(Buffer.concat(parts));
+    },
+    leadInMs: 50,
+    onError: (error) => assert.fail(String(error)),
+  });
+
+  chunks = [Buffer.alloc(DISCORD_OUTPUT_FRAME_BYTES, 1)];
+  speaker.speak("a");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  // 50ms rounds up to three whole 20ms frames.
+  const leadInBytes = 3 * DISCORD_OUTPUT_FRAME_BYTES;
+  assert.equal(played[0]!.length, leadInBytes + DISCORD_OUTPUT_FRAME_BYTES);
+  assert.ok(played[0]!.subarray(0, leadInBytes).every((byte) => byte === 0));
+  assert.ok(played[0]!.subarray(leadInBytes).every((byte) => byte === 1));
+
+  chunks = [];
+  speaker.speak("b");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(played.length, 1);
   speaker.stop();
 });
 

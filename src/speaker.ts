@@ -13,6 +13,8 @@ import { GoogleGenAI } from "@google/genai";
 export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts";
 export const DEFAULT_GEMINI_TTS_VOICE = "Leda";
 export const DEFAULT_TTS_SAMPLE_RATE = 24_000;
+export const DEFAULT_TTS_VOLUME_PERCENT = 60;
+export const DEFAULT_TTS_LEAD_IN_MS = 100;
 export const DISCORD_OUTPUT_SAMPLE_RATE = 48_000;
 export const DISCORD_OUTPUT_CHANNELS = 2;
 export const DISCORD_OUTPUT_FRAME_SAMPLES = 960;
@@ -76,6 +78,8 @@ export interface GeminiSpeechSynthesizerOptions {
   apiKey: string;
   model: string;
   voice: string;
+  /** Linear gain applied to the synthesized audio; 1 (the default) leaves it unchanged. */
+  volume?: number;
   createInteraction?: CreateSpeechInteraction;
 }
 
@@ -90,6 +94,11 @@ export interface VoiceSpeakerOptions {
   synthesizer: SpeechSynthesizer;
   playPcm: (pcm48kStereo: Readable, signal: AbortSignal) => Promise<void>;
   waitForFloor?: (signal: AbortSignal) => Promise<boolean>;
+  /**
+   * Silence played before each reply (default 0). The synthesized audio starts at full level in
+   * its first few milliseconds, and listeners lose the first frames of a new talk burst.
+   */
+  leadInMs?: number;
   stopPlayback?: () => void;
   /** `synthesisMs` is the time until enough audio was buffered to start. */
   onStart?: (text: string, synthesisMs: number) => void;
@@ -176,6 +185,23 @@ export function createPcm16To48kStereoResampler(format: Pcm16Format): Pcm16Resam
   };
 }
 
+/** Scales PCM16 samples in place, clipping at full scale. Expects whole samples. */
+export function scalePcm16(pcm: Buffer, volume: number): Buffer {
+  if (volume === 1) {
+    return pcm;
+  }
+  for (let offset = 0; offset + BYTES_PER_SAMPLE <= pcm.length; offset += BYTES_PER_SAMPLE) {
+    const sample = Math.round(pcm.readInt16LE(offset) * volume);
+    pcm.writeInt16LE(Math.max(-32_768, Math.min(32_767, sample)), offset);
+  }
+  return pcm;
+}
+
+/** Whole 20ms frames of 48kHz stereo silence covering at least `ms`. */
+function createLeadInSilence(ms: number): Buffer {
+  return Buffer.alloc(Math.ceil(Math.max(0, ms) / 20) * DISCORD_OUTPUT_FRAME_BYTES);
+}
+
 function isAudioDelta(delta: unknown): delta is AudioDelta {
   return typeof delta === "object" && delta !== null && "type" in delta && delta.type === "audio";
 }
@@ -192,6 +218,8 @@ export function createGeminiSpeechSynthesizer(
       });
       return (params, requestOptions) => ai.interactions.create(params, requestOptions);
     })();
+
+  const volume = options.volume ?? 1;
 
   return {
     async *synthesize(text: string, signal?: AbortSignal): AsyncGenerator<Buffer> {
@@ -237,13 +265,13 @@ export function createGeminiSpeechSynthesizer(
           sampleRate: event.delta.sample_rate ?? DEFAULT_TTS_SAMPLE_RATE,
           channels: event.delta.channels ?? 1,
         });
-        yield resampler.push(Buffer.from(event.delta.data, "base64"));
+        yield scalePcm16(resampler.push(Buffer.from(event.delta.data, "base64")), volume);
       }
       requestSignal.throwIfAborted();
       if (!resampler) {
         throw new Error("TTS response did not include audio data.");
       }
-      yield resampler.flush();
+      yield scalePcm16(resampler.flush(), volume);
     },
   };
 }
@@ -254,13 +282,16 @@ interface BufferedSpeech {
   ready: Promise<boolean>;
 }
 
-function bufferSpeech(chunks: AsyncIterable<Buffer>): BufferedSpeech {
+function bufferSpeech(chunks: AsyncIterable<Buffer>, leadInMs: number): BufferedSpeech {
   const stream = new Readable({ read() {} });
   // Failures before playback surface through `ready` or `stream.errored`.
   stream.on("error", () => {});
 
   const ready = new Promise<boolean>((resolve, reject) => {
     const pump = async (): Promise<void> => {
+      // The lead-in plays while more audio arrives, so it counts toward the prebuffer.
+      const leadIn = createLeadInSilence(leadInMs);
+      const readyBytes = Math.max(1, PREBUFFER_BYTES - leadIn.length);
       let bufferedBytes = 0;
       for await (const chunk of chunks) {
         if (stream.destroyed) {
@@ -269,9 +300,12 @@ function bufferSpeech(chunks: AsyncIterable<Buffer>): BufferedSpeech {
         if (chunk.length === 0) {
           continue;
         }
+        if (bufferedBytes === 0 && leadIn.length > 0) {
+          stream.push(leadIn);
+        }
         stream.push(chunk);
         bufferedBytes += chunk.length;
-        if (bufferedBytes >= PREBUFFER_BYTES) {
+        if (bufferedBytes >= readyBytes) {
           resolve(true);
         }
       }
@@ -297,7 +331,10 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
     const signal = AbortSignal.any([sessionAbort.signal, attempt.signal]);
     const synthesisStartedAt = performance.now();
     let synthesisMs = 0;
-    const speech = bufferSpeech(options.synthesizer.synthesize(text, signal));
+    const speech = bufferSpeech(
+      options.synthesizer.synthesize(text, signal),
+      options.leadInMs ?? 0,
+    );
     try {
       const hasAudio = await speech.ready;
       synthesisMs = performance.now() - synthesisStartedAt;

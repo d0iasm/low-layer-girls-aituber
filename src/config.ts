@@ -5,7 +5,12 @@ import {
   DEFAULT_REPLY_PROMPT_PATH,
 } from "./responder.js";
 import { DEFAULT_DEBUG_WEB_PORT } from "./debugServer.js";
-import { DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_VOICE } from "./speaker.js";
+import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  DEFAULT_GEMINI_TTS_VOICE,
+  DEFAULT_TTS_LEAD_IN_MS,
+  DEFAULT_TTS_VOLUME_PERCENT,
+} from "./speaker.js";
 import { DEFAULT_GEMINI_LANGUAGE_CODES, DEFAULT_GEMINI_MODEL } from "./transcriber.js";
 import {
   DEFAULT_VOICE_BARGE_IN_MS,
@@ -25,6 +30,10 @@ export interface AppConfig {
   geminiReplyModel: string;
   geminiTtsModel: string;
   geminiTtsVoice: string;
+  /** Playback volume of the synthesized voice; 100 is the level the TTS model produces. */
+  ttsVolumePercent: number;
+  /** Silence played before each reply so listeners do not lose its first syllable. */
+  ttsLeadInMs: number;
   geminiLanguageCodes: string[];
   replyDebounceMs: number;
   replyMaxWaitMs: number;
@@ -183,6 +192,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       replyModel && replyModel.length > 0 ? replyModel : DEFAULT_GEMINI_REPLY_MODEL,
     geminiTtsModel: ttsModel && ttsModel.length > 0 ? ttsModel : DEFAULT_GEMINI_TTS_MODEL,
     geminiTtsVoice: ttsVoice && ttsVoice.length > 0 ? ttsVoice : DEFAULT_GEMINI_TTS_VOICE,
+    ttsVolumePercent: parseBoundedInt(
+      "TTS_VOLUME_PERCENT",
+      env.TTS_VOLUME_PERCENT,
+      DEFAULT_TTS_VOLUME_PERCENT,
+      0,
+      200,
+    ),
+    ttsLeadInMs: parseBoundedInt("TTS_LEAD_IN_MS", env.TTS_LEAD_IN_MS, DEFAULT_TTS_LEAD_IN_MS, 0, 1_000),
     geminiLanguageCodes: parseLanguageCodes(env.GEMINI_LANGUAGE_CODES),
     replyDebounceMs: parseBoundedInt(
       "REPLY_DEBOUNCE_MS",
