@@ -10,6 +10,7 @@ import {
   type VoiceConnection,
 } from "@discordjs/voice";
 import { GoogleGenAI } from "@google/genai";
+import { toSpokenText } from "./catchphrase.js";
 
 export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts";
 export const DEFAULT_GEMINI_TTS_VOICE = "Leda";
@@ -252,7 +253,8 @@ export function createGeminiSpeechSynthesizer(
           input: [
             {
               type: "user_input",
-              content: [{ type: "text", text: trimmed }],
+              // Only the synthesis gets the rewritten readings; logs and captions keep `text`.
+              content: [{ type: "text", text: toSpokenText(trimmed) }],
             },
           ],
           response_format: {
