@@ -314,6 +314,20 @@ test("debug server serves the avatar model, its replacement, the scripts and the
       assert.equal(vendor.status, 200, path);
       assert.ok(vendor.body.length > 1000, path);
     }
+    // The 2D avatar: its script and the parts of the illustration.
+    const script2d = await get(server.port, "/avatar2d.js");
+    assert.equal(script2d.status, 200);
+    assert.match(String(script2d.headers["content-type"]), /text\/javascript/);
+    const meta = JSON.parse((await get(server.port, "/avatar2d/meta.json")).body.toString()) as {
+      parts: Record<string, unknown>;
+    };
+    for (const name of ["base", ...Object.keys(meta.parts)]) {
+      const part = await get(server.port, `/avatar2d/${name}.png`);
+      assert.equal(part.status, 200, name);
+      assert.equal(part.headers["content-type"], "image/png", name);
+      assert.equal(part.body.subarray(1, 4).toString(), "PNG", name);
+    }
+    assert.match(String(page.headers["content-security-policy"]), /img-src 'self'/);
     // Only the listed files exist; request paths never reach the file system.
     for (const path of [
       "/vendor/three/package.json",
@@ -321,6 +335,10 @@ test("debug server serves the avatar model, its replacement, the scripts and the
       "/vendor/three/build/%2e%2e/package.json",
       "/vendor/three-vrm/../../../.env",
       "/avatar/noa.vrm",
+      "/avatar2d/",
+      "/avatar2d/index.html",
+      "/avatar2d/../index.html",
+      "/avatar2d/%2e%2e/%2e%2e/.env",
     ]) {
       assert.equal((await get(server.port, path)).status, 404, path);
     }

@@ -19,6 +19,7 @@ import {
   WebGLRenderer,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { Avatar2DView } from "./avatar2d.js";
 import {
   VRMExpression,
   VRMExpressionMorphTargetBind,
@@ -31,6 +32,7 @@ import {
 const FRAME_INTERVAL_MS = 1000 / 30;
 const VOWELS = ["aa", "ih", "ou", "ee", "oh"];
 const DELAY_KEY = "noa-debug-avatar-delay-ms";
+const KIND_KEY = "noa-debug-avatar-kind";
 // Discord plays the voice a little after the bot sends it; the mouth waits this long to match.
 const DEFAULT_DELAY_MS = 150;
 const MODEL_POLL_MS = 10_000;
@@ -530,11 +532,41 @@ const modelEl = document.getElementById("avatar-model");
 const delayEl = document.getElementById("avatar-delay");
 const delayOutEl = document.getElementById("avatar-delay-value");
 const testEl = document.getElementById("avatar-test");
+const kindEl = document.getElementById("avatar-kind");
 
-function showMessage(text) {
-  messageEl.textContent = text;
-  messageEl.hidden = text === "";
+// Each kind of avatar keeps its own message, and only the one on screen shows it.
+const messages = { "2d": "", "3d": "" };
+function showMessage(text, of = "3d") {
+  messages[of] = text;
+  messageEl.textContent = messages[kind];
+  messageEl.hidden = messages[kind] === "";
 }
+
+// --- 2D (the illustration) or 3D (the VRM model). ?kind=2d or ?kind=3d chooses for one page,
+// such as a capture in OBS; otherwise the choice made in the bar is remembered.
+let kind = "2d";
+{
+  const asked = new URLSearchParams(location.search).get("kind");
+  let saved = null;
+  try { saved = localStorage.getItem(KIND_KEY); } catch {}
+  for (const value of [saved, asked]) if (value === "2d" || value === "3d") kind = value;
+}
+let modelName = "";
+function showModelName(text) {
+  modelName = text;
+  if (kind === "3d") modelEl.textContent = text;
+}
+function showKind() {
+  document.body.dataset.avatarKind = kind;
+  kindEl.value = kind;
+  modelEl.textContent = kind === "2d" ? "イラスト" : modelName;
+  showMessage(messages[kind], kind);
+}
+kindEl.addEventListener("change", () => {
+  kind = kindEl.value === "3d" ? "3d" : "2d";
+  try { localStorage.setItem(KIND_KEY, kind); } catch {}
+  showKind();
+});
 
 let delayMs = DEFAULT_DELAY_MS;
 try {
@@ -559,6 +591,14 @@ try {
 } catch (error) {
   showMessage(`3D表示を開始できません（WebGL）: ${error?.message ?? error}`);
 }
+let view2d;
+try {
+  view2d = new Avatar2DView(document.getElementById("avatar-canvas-2d"));
+  view2d.load().catch((error) => showMessage(`イラストを読み込めません: ${error?.message ?? error}`, "2d"));
+} catch (error) {
+  showMessage(`2D表示を開始できません（WebGL）: ${error?.message ?? error}`, "2d");
+}
+showKind();
 
 // --- model: load it, and load it again when the file is replaced
 let modelVersion = null;
@@ -570,7 +610,7 @@ async function refreshModel() {
     const info = await (await fetch("api/avatar/info", { cache: "no-store" })).json();
     if (!info.available) {
       modelVersion = null;
-      modelEl.textContent = "モデルなし";
+      showModelName("モデルなし");
       if (!view.avatar) showMessage(`VRMファイルがありません（${info.expected.join(" または ")}）。`);
       return;
     }
@@ -581,14 +621,13 @@ async function refreshModel() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const name = await view.load(await response.arrayBuffer());
     modelVersion = version;
-    modelEl.textContent = `${info.preferred ? "" : "仮のモデル: "}${name || info.file}`;
-    modelEl.title = info.file;
+    showModelName(`${info.preferred ? "" : "仮のモデル: "}${name || info.file}`);
     showMessage("");
   } catch (error) {
     if (error?.name !== "AbortError") {
       // Keep showing the model that already works when a replacement cannot be read.
       showMessage(view.avatar ? "" : `モデルを読み込めません: ${error?.message ?? error}`);
-      if (view.avatar) modelEl.textContent = `${modelEl.textContent.replace(/（.*$/, "")}（新しいファイルは読み込めませんでした）`;
+      if (view.avatar) showModelName(`${modelName.replace(/（.*$/, "")}（新しいファイルは読み込めませんでした）`);
       console.error(error);
     }
   } finally {
@@ -657,10 +696,13 @@ testEl.addEventListener("click", () => {
 });
 
 // --- drawing
-if (view) {
+if (view || view2d) {
   const fit = () => {
     const ratio = Math.min(2, window.devicePixelRatio || 1);
-    view.resize(Math.round(stage.clientWidth * ratio), Math.round(stage.clientHeight * ratio));
+    const width = Math.round(stage.clientWidth * ratio);
+    const height = Math.round(stage.clientHeight * ratio);
+    view?.resize(width, height);
+    view2d?.resize(width, height);
   };
   new ResizeObserver(fit).observe(stage);
   fit();
@@ -675,10 +717,10 @@ if (view) {
     previous = now;
     // Keep the motion state current even while the panel is hidden, so it never jumps.
     const pose = motion.sample(now);
-    if (!panel.hidden && stage.clientWidth > 0) view.render(pose, delta);
+    if (!panel.hidden && stage.clientWidth > 0) (kind === "2d" ? view2d : view)?.render(pose, delta);
   };
   requestAnimationFrame(draw);
 }
 
 // For checks from the browser console and automated tests.
-window.noaAvatar = { motion, view };
+window.noaAvatar = { motion, view, view2d };

@@ -21,3 +21,11 @@ VRM 0.x / 1.0 のどちらでも読めます。外部ファイルを参照する
 | 髪の揺れ | 頭の下にある `Hair` で始まる名前のスプリングボーン | 髪は揺れない |
 
 VRoid Studio 由来のモデル（`Fcl_MTH_Fun` などのモーフがある顔）では、口を開けずに笑う表情を自動で使います。
+
+## 2D アバター
+
+デバッグ画面の「表示」で 2D を選ぶと、VRM の代わりにイラスト（`web/debug/avatar2d/`）を動かします。こちらは Git 管理下にあり、このフォルダのファイルは使いません。
+
+- `base.png`: 全身のイラスト（背景は透過）。
+- `blink.png`・`happy.png`: 目の差し替え（まばたき、笑顔）。`a.png`〜`o.png`: 口の差し替え（あ・い・う・え・お）。位置は `meta.json`。
+- 作り直すときは、元絵を `base.jpg` として置いたフォルダで `node --env-file=.env scripts/avatar2d/generate_variants.cjs <フォルダ>`、続けて `python3 scripts/avatar2d/build_assets.py <フォルダ> web/debug/avatar2d`（numpy と Pillow が必要）。

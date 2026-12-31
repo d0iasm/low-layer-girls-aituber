@@ -16,6 +16,16 @@ const DEFAULT_PAGE_PATH = fileURLToPath(new URL("../web/debug/index.html", impor
 const DEFAULT_AVATAR_SCRIPT_PATH = fileURLToPath(
   new URL("../web/debug/avatar.js", import.meta.url),
 );
+// The 2D avatar: its script and the parts cut from the illustration. A fixed table, like the
+// vendor files: no part of a request path is ever used to build a file path.
+const AVATAR_2D_PARTS = ["base", "blink", "happy", "a", "i", "u", "e", "o"];
+const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type: string]> = [
+  ["/avatar2d.js", "avatar2d.js", "text/javascript; charset=utf-8"],
+  ["/avatar2d/meta.json", "avatar2d/meta.json", "application/json; charset=utf-8"],
+  ...AVATAR_2D_PARTS.map(
+    (name) => [`/avatar2d/${name}.png`, `avatar2d/${name}.png`, "image/png"] as const,
+  ),
+];
 const ALLOWED_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const SSE_KEEPALIVE_MS = 20_000;
 
@@ -158,7 +168,7 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
           // blob: is for the textures embedded in the VRM, which the loader reads through blob URLs.
           "content-security-policy":
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; " +
-            "connect-src 'self' blob:; img-src blob: data:",
+            "connect-src 'self' blob:; img-src 'self' blob: data:",
           "x-content-type-options": "nosniff",
         });
         response.end(page);
@@ -216,6 +226,10 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
     );
     for (const [route, path] of resolveVendorFiles()) {
       routes.set(route, ({ response }) => sendFile(response, path, javascript));
+    }
+    for (const [route, file, type] of AVATAR_2D_FILES) {
+      const path = fileURLToPath(new URL(`../web/debug/${file}`, import.meta.url));
+      routes.set(route, ({ response }) => sendFile(response, path, type));
     }
     routes.set("/api/avatar/info", async ({ response }) => {
       const model = await findAvatarModel(avatar.modelPaths);
