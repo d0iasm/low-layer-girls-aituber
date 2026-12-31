@@ -158,6 +158,10 @@
   body[data-tab="avatar"] .toolbar, body[data-tab="avatar"] #log-pane,
   body[data-tab="avatar"] #side-toggle { display: none; }
   body[data-tab="avatar"] #avatar-panel { flex: 1; width: auto !important; }
+  /* コンテキストのタブ（web/debug/contextView.js）は、ログもアバターも出さずに全面を使う */
+  body:not([data-tab="context"]) #context-panel { display: none; }
+  body[data-tab="context"] .toolbar, body[data-tab="context"] #log-pane,
+  body[data-tab="context"] #side-toggle, body[data-tab="context"] #avatar-splitter { display: none; }
   /* ?avatar=only: nothing but the avatar on a transparent page, for capturing in OBS. */
   body[data-only] { background: transparent; }
   body[data-only] header, body[data-only] #avatar-bar, body[data-only] #avatar-tools { display: none; }
@@ -196,6 +200,7 @@
   <nav role="tablist">
     <button role="tab" data-tab="log" aria-selected="true">ログ</button>
     <button role="tab" data-tab="avatar" aria-selected="false">アバター</button>
+    <button role="tab" data-tab="context" aria-selected="false">コンテキスト</button>
   </nav>
   <label id="side-toggle"><input id="side-avatar" type="checkbox" checked>ログの横にアバター</label>
   <span id="status" data-state="connecting">接続中…</span>
@@ -250,6 +255,8 @@
       <button id="avatar-test" type="button">口のテスト</button>
     </div>
   </aside>
+  <!-- 最新の返答の生成でモデルに渡した内容（web/debug/contextView.js）。/context で単独のページとしても開ける -->
+  <section id="context-panel" aria-label="コンテキスト"></section>
 </main>
 <script type="importmap">
 {"imports": {
@@ -259,6 +266,7 @@
 }}
 </script>
 <script type="module" src="avatar.js"></script>
+<script src="contextView.js"></script>
 <script>
 "use strict";
 // Tabs. The avatar panel sits beside the log, or fills the page on its own tab.
@@ -272,7 +280,7 @@ try { sideAvatarEl.checked = localStorage.getItem(SIDE_AVATAR_KEY) !== "0"; } ca
 function selectTab(tab) {
   document.body.dataset.tab = tab;
   for (const button of tabButtons) button.setAttribute("aria-selected", String(button.dataset.tab === tab));
-  avatarPanel.hidden = tab === "log" && !sideAvatarEl.checked;
+  avatarPanel.hidden = tab === "context" || (tab === "log" && !sideAvatarEl.checked);
   splitterEl.hidden = avatarPanel.hidden;
 }
 
@@ -352,8 +360,10 @@ if (avatarOnly) {
   selectTab("avatar");
 } else {
   let savedTab = "log";
-  try { savedTab = localStorage.getItem(TAB_KEY) === "avatar" ? "avatar" : "log"; } catch {}
-  selectTab(savedTab);
+  try { savedTab = localStorage.getItem(TAB_KEY) || "log"; } catch {}
+  // ?tab=context などで、開くタブを URL から指定できる
+  const wantedTab = new URLSearchParams(location.search).get("tab") || savedTab;
+  selectTab(tabButtons.some((button) => button.dataset.tab === wantedTab) ? wantedTab : "log");
 }
 
 const MAX_ROWS = 5000;
