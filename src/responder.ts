@@ -120,6 +120,8 @@ export interface ConversationResponderOptions {
   onFileRequest?: (request: FileRequest, conversation: string) => void;
   /** The stage effects of the avatar as the model should know them, as a prompt section. */
   getStageStatus?: () => string;
+  /** Whether the catchphrase may be used in the next reply, as a prompt section. */
+  getCatchphraseStatus?: () => string;
   /** Called just before `onReply` when the reply asks to switch the assembly code effect. */
   onStageRequest?: (request: { asm: boolean }) => void;
   /** Records what each generation was given, for the debug view. Must not slow the reply down. */
@@ -225,6 +227,8 @@ export function buildConversationPromptSections(
   fileShareStatus?: string,
   /** The avatar's stage effects, when there is an avatar. */
   stageStatus?: string,
+  /** Whether the catchphrase may be used in this reply, when its use is limited. */
+  catchphraseStatus?: string,
 ): PromptSection[] {
   const floorStatus =
     floorSilenceMs === null
@@ -255,6 +259,8 @@ export function buildConversationPromptSections(
         ]
       : []),
     { key: "latest", label: "最新の発話", text: `--- 最新の発話 ---\n${newEntries.map(formatEntryLine).join("\n")}` },
+    // Last, so that it is the freshest thing the model read before it answers.
+    ...(catchphraseStatus === undefined ? [] : [{ key: "catchphrase", label: "口癖", text: `--- 口癖 ---\n${catchphraseStatus}` }]),
   ];
   return sections;
 }
@@ -409,6 +415,7 @@ export function createConversationResponder(
       getUnsaid(currentNow),
       options.getFileShareStatus?.(),
       options.getStageStatus?.(),
+      options.getCatchphraseStatus?.(),
     );
     const prompt = joinPromptSections(promptSections);
     lastEvaluatedSeq = evaluatedSeq;

@@ -53,6 +53,7 @@ import {
   createVoiceSpeaker,
   type VoiceSpeaker,
 } from "./speaker.js";
+import { createCatchphraseLimiter } from "./catchphrase.js";
 import { createGeminiTranscriber } from "./transcriber.js";
 import { createVoiceFloorDetector } from "./voiceFloor.js";
 import { ignoreUnreadablePackets } from "./voiceReceiver.js";
@@ -368,6 +369,8 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
   const log = createLogger(config, (tag, line) => chatLogger.push(tag, line));
   const characterPrompt = loadCharacterPrompt(config.characterPromptPath);
   const systemPrompt = loadSystemPrompt(config.characterPromptPath, config.replyPromptPath);
+  // One limiter for the process, so leaving and joining the voice channel does not reset it.
+  const catchphrase = createCatchphraseLimiter();
   const transcriber = createGeminiTranscriber({
     apiKey: config.geminiApiKey,
     model: config.geminiModel,
@@ -939,6 +942,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
         );
       },
       getFileShareStatus,
+      getCatchphraseStatus: () => catchphrase.describe(),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {
@@ -958,16 +962,23 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       onReply: (reply, generationMs) => {
         replyMs = generationMs;
         // A pose directive is never spoken, also when no avatar is shown.
-        const { reply: speech, pose } = parsePoseDirective(reply);
+        const { reply: rawSpeech, pose } = parsePoseDirective(reply);
         if (pose !== null) {
           log("POSE", pose);
         }
-        if (speech === "") {
+        if (rawSpeech === "") {
           // Nothing to say: the avatar moves at once.
           if (pose !== null) {
             avatarFeed?.publish({ type: "pose", pose });
           }
           return;
+        }
+        const checked = catchphrase.filter(rawSpeech);
+        const speech = checked.text;
+        if (checked.removed) {
+          log("CATCH", "catchphrase removed from the reply (used too recently)");
+        } else if (checked.used) {
+          log("CATCH", "catchphrase used");
         }
         if (pose !== null) {
           replyPoses.clear();
