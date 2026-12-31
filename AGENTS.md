@@ -15,6 +15,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/transcriber.ts`: 48kHz→16kHz PCM ダウンサンプリング、WAV 化、Gemini Interactions API 呼び出し
 - `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、Gemini Interactions API による返答生成（`NO_REPLY` 対応、`SEE_CHAT` で添付を開いて答え直す 2 段階目）
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
+- `src/bargeIn.ts`: 再生中に重なった声を進行中のまま文字起こしし、言葉があれば譲り、笑い声などでは話し続ける判定
 - `src/speaker.ts`: Gemini Interactions API によるストリーミング TTS 合成、L16 PCM の 48kHz ステレオ逐次変換、事前合成・隙間待ち・取り下げ・割り込み停止付き Discord `AudioPlayer` 再生
 - `src/debugLog.ts`: `console` 出力をミラーするデバッグ画面向けログのリングバッファ（直近 2000 行）と購読
 - `src/debugServer.ts`: `127.0.0.1` 限定のデバッグ用 HTTP サーバー（ページ配信、`/api/logs`、SSE の `/api/logs/stream`、Host ヘッダー検証）
@@ -23,6 +24,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: AI の返答判断・出力形式プロンプト
 - `src/chatFeed.test.ts`: 投稿一覧・添付取得・`SEE_CHAT` による 2 段階返答のユニットテスト
+- `src/bargeIn.test.ts`: 笑い声と発話の判定・バージイン確認のユニットテスト
 - `src/debugServer.test.ts`: デバッグ用ログバッファ・HTTP サーバーのユニットテスト
 - `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
 

@@ -60,7 +60,18 @@ export interface VoiceLoggerOptions {
   now?: () => Date;
 }
 
+/** The audio so far of an utterance that is still going on. */
+export interface ActiveSpeechSnapshot {
+  userId: string;
+  speaker: string;
+  pcm48kMono: Buffer;
+}
+
 export interface VoiceLoggerHandle {
+  /**
+   * Returns the newest `maxSeconds` of every utterance whose voice was heard within `recentMs`.
+   */
+  snapshotActiveSpeech(maxSeconds: number, recentMs: number): ActiveSpeechSnapshot[];
   stop(): void;
 }
 
@@ -109,6 +120,10 @@ export function attachVoiceLogger(
   const onUtterance = options.onUtterance;
   const maxUtterancePcmBytes = options.maxUtterancePcmBytes ?? DEFAULT_MAX_UTTERANCE_PCM_BYTES;
   const activeCleanups = new Map<string, () => void>();
+  const activeSnapshots = new Map<
+    string,
+    (maxSeconds: number, recentMs: number) => ActiveSpeechSnapshot | null
+  >();
   let stopped = false;
 
   const log = (tag: string, message: string): void => {
@@ -271,6 +286,7 @@ export function attachVoiceLogger(
       }
       finished = true;
       activeCleanups.delete(userId);
+      activeSnapshots.delete(userId);
 
       if (decoder && !decoder.destroyed) {
         decoder.destroy();
@@ -306,6 +322,22 @@ export function attachVoiceLogger(
     };
 
     activeCleanups.set(userId, () => finish("stopped"));
+    activeSnapshots.set(userId, (maxSeconds, recentMs) => {
+      if (
+        segmentPeak < MIN_UTTERANCE_PEAK ||
+        now().getTime() - segmentVoicedAt.getTime() > recentMs
+      ) {
+        return null;
+      }
+      const pcm = Buffer.concat(segmentChunks, segmentBytes);
+      const maxBytes = Math.floor(PCM_BYTES_PER_SECOND * maxSeconds);
+      const start = Math.max(0, pcm.length - maxBytes);
+      return {
+        userId,
+        speaker,
+        pcm48kMono: pcm.subarray(start - (start % BYTES_PER_SAMPLE)),
+      };
+    });
 
     opusStream.on("data", (chunk: Buffer) => {
       if (finished) {
@@ -333,6 +365,16 @@ export function attachVoiceLogger(
   receiver.speaking.on("start", onSpeakingStart);
 
   return {
+    snapshotActiveSpeech(maxSeconds: number, recentMs: number): ActiveSpeechSnapshot[] {
+      const snapshots: ActiveSpeechSnapshot[] = [];
+      for (const snapshot of activeSnapshots.values()) {
+        const taken = snapshot(maxSeconds, recentMs);
+        if (taken) {
+          snapshots.push(taken);
+        }
+      }
+      return snapshots;
+    },
     stop(): void {
       if (stopped) {
         return;
