@@ -25,7 +25,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/avatarFeed.ts`: アバターの状態（発話中か、口の形）の配信と、プレーヤーの再生位置に合わせて口の形を送るオブザーバー
 - `web/debug/index.html`: デバッグ画面（ログとタブ。リクエストごとに読み直すので編集に再起動は不要）
 - `web/debug/avatar.js`: デバッグ画面のアバター表示（VRM の読み込み・構図・表情の駆動は memelium の移植、口は Bot からの通知、まばたき・視線・揺れはページ内で生成）。`three` と `@pixiv/three-vrm` は `node_modules` から `/vendor/*` として配信する
-- `web/debug/avatar2d.js`・`web/debug/avatar2d/`: デバッグ画面の 2D アバター（1 枚のイラストをメッシュで変形する。目はパーツを差し替え、口は 1 つの形を数値で開閉して描く。頭と口の動きには人の可動範囲と速さの上限がある。3D と同じポーズで動く）。パーツは `scripts/avatar2d/` の `generate_variants.cjs`（表情差分の生成）と `build_assets.py`（切り出し）で作る
+- `web/debug/avatar2d.js`・`web/debug/avatar2d/`: デバッグ画面の 2D アバター（イラストを胴体・腕・頭のパーツに分け、骨格のように関節で回転させる。パーツ自体は曲げない。目はパーツを差し替え、口は 1 つの形を数値で開閉して描き、話している間は口角を中立に下げる。頭・首・腕・口の動きには人の可動範囲と速さの上限がある。3D と同じポーズで動く）。パーツは `scripts/avatar2d/` の `generate_variants.cjs`（表情差分の生成）と `build_assets.py`（切り出し）で作る
 - `avatar/`: デバッグ画面に表示する VRM の置き場所（`noa.vrm`、なければ `placeholder.vrm`。中身は Git 管理外）
 - `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env`（`0600`）への保存（依存パッケージなし、値は表示しない）
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定

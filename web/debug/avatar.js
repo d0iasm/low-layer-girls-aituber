@@ -514,6 +514,8 @@ class Motion {
       bodyYaw: 0.015 * wave(13.1, 7),
       bodyRoll: 0.008 * wave(8.9, 6),
       breath: 0.012 * Math.sin((t / 3.8) * TAU),
+      // How much the AI is talking right now (0 to 1), for gestures.
+      talk: this.talk,
     };
     this.pose = pose;
     return pose;

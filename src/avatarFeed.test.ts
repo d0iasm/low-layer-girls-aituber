@@ -321,7 +321,7 @@ test("debug server serves the avatar model, its replacement, the scripts and the
     const meta = JSON.parse((await get(server.port, "/avatar2d/meta.json")).body.toString()) as {
       parts: Record<string, unknown>;
     };
-    for (const name of ["base", ...Object.keys(meta.parts)]) {
+    for (const name of ["body", "arms", "head", ...Object.keys(meta.parts)]) {
       const part = await get(server.port, `/avatar2d/${name}.png`);
       assert.equal(part.status, 200, name);
       assert.equal(part.headers["content-type"], "image/png", name);

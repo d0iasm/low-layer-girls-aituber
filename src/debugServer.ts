@@ -18,7 +18,7 @@ const DEFAULT_AVATAR_SCRIPT_PATH = fileURLToPath(
 );
 // The 2D avatar: its script and the parts cut from the illustration. A fixed table, like the
 // vendor files: no part of a request path is ever used to build a file path.
-const AVATAR_2D_PARTS = ["base", "blink", "happy", "nomouth"];
+const AVATAR_2D_PARTS = ["body", "arms", "head", "blink", "happy", "nomouth"];
 const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type: string]> = [
   ["/avatar2d.js", "avatar2d.js", "text/javascript; charset=utf-8"],
   ["/avatar2d/meta.json", "avatar2d/meta.json", "application/json; charset=utf-8"],
