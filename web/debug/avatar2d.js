@@ -25,7 +25,14 @@ const CELL = { legs: 16, body: 7, armrd: 4, armld: 4, armr: 5, arml: 5, face: 4,
 // nearer to where the arm is now is shown; between these headings of the upper arm one changes
 // into the other.
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
-const ARM_CHANGE = [0.8, 0.94];
+const ARM_CHANGE = [0.62, 1.08];
+// Where the edges of the arm are measured while it changes: steps along the arm, in the units of
+// meta.json, from behind the shoulder to past the fingers.
+const EDGE_FROM = -80;
+const EDGE_STEP = 4;
+const EDGE_STEPS = 130;
+// how far from the side of the view the fingertips stay while they gesture
+const HAND_MARGIN = 50;
 // What each vowel does to the mouth, in the order of the pose's vowels (aa ih ou ee oh):
 // how far the jaw drops (1 = the widest this face opens), the width of the mouth against the
 // closed mouth, and how round the lips are.
@@ -89,12 +96,12 @@ const ARM_GESTURES = {
   // both hands apart: this much, all of it
   open: { arm: [0.33, 1.2, 0.2, 0.6], hold: 1.3, both: true },
   // a hand held up beside the shoulder: one, first, look
-  count: { arm: [0.4, 2.45, 0, 0.74], hold: 1.2, bounce: 0.06 },
+  count: { arm: [0.28, 2.75, 0, 0.74], hold: 1.2, bounce: 0.06 },
   // a hand on the chest: I, me
   chest: { arm: [0.3, -2.2, -0.2, 0.55], hold: 1.2 },
   // a small wave beside the shoulder
   // (the hand goes up whatever the size, which only changes the swing)
-  wave: { arm: [0.42, 2.8, 0, 0.66], hold: 1.5, swing: 0.24, rate: 2.9, whole: true },
+  wave: { arm: [0.26, 3.0, 0, 0.66], hold: 1.5, swing: 0.24, rate: 2.9, whole: true },
 };
 // Gestures of the head, as the most it turns (radians) and how long the gesture lasts.
 const HEAD_GESTURES = {
@@ -270,27 +277,76 @@ export class Avatar2DView {
     for (const [name, kind, side] of ARM_DRAWINGS) {
       const skin = this.skins[kind];
       const layer = this.layers[name];
-      const count = layer.rest.length / 2;
       const upper = skin.upperAxis;
       const fore = skin.foreAxis;
       // across the elbow, the fold runs along the line that halves the angle of the joint
       const bend = unit([0, 0], [upper[0] + fore[0], upper[1] + fore[1]]);
-      layer.weights = { shoulderAlong: new Float32Array(count), shoulder: new Float32Array(count), elbow: new Float32Array(count), wrist: new Float32Array(count) };
-      for (let k = 0; k < count; k++) {
-        const x = side === 1 ? 2 * center - layer.rest[2 * k] : layer.rest[2 * k];
-        const y = layer.rest[2 * k + 1];
-        const along = (x - skin.shoulder[0]) * upper[0] + (y - skin.shoulder[1]) * upper[1];
-        // The cloth on the shoulder stays with the body, and the sleeve comes round to the arm
-        // over a stretch below it: on the inside of the turn the cloth is pressed together, on
-        // the outside it is drawn out, as a sleeve does.
-        layer.weights.shoulderAlong[k] = along;
-        layer.weights.shoulder[k] = kind === "down" ? smooth(-30, 40, along) : smooth(-16, 34, along);
-        // The sleeve folds over a short stretch at the elbow, and the hand turns where it leaves
-        // the cuff; the stretches between the joints keep their shape.
-        layer.weights.elbow[k] = smooth(-20, 20, (x - skin.elbow[0]) * bend[0] + (y - skin.elbow[1]) * bend[1]);
-        layer.weights.wrist[k] = smooth(-14, 6, (x - skin.wrist[0]) * fore[0] + (y - skin.wrist[1]) * fore[1]);
+      const weigh = (rest) => {
+        const count = rest.length / 2;
+        const weights = { shoulderAlong: new Float32Array(count), shoulder: new Float32Array(count), elbow: new Float32Array(count), wrist: new Float32Array(count) };
+        for (let k = 0; k < count; k++) {
+          const x = side === 1 ? 2 * center - rest[2 * k] : rest[2 * k];
+          const y = rest[2 * k + 1];
+          const along = (x - skin.shoulder[0]) * upper[0] + (y - skin.shoulder[1]) * upper[1];
+          // The cloth on the shoulder stays with the body, and the sleeve comes round to the arm
+          // over a stretch below it: on the inside of the turn the cloth is pressed together, on
+          // the outside it is drawn out, as a sleeve does.
+          weights.shoulderAlong[k] = along;
+          weights.shoulder[k] = kind === "down" ? smooth(-30, 40, along) : smooth(-16, 34, along);
+          // The sleeve folds over a short stretch at the elbow, and the hand turns where it leaves
+          // the cuff; the stretches between the joints keep their shape.
+          weights.elbow[k] = smooth(-20, 20, (x - skin.elbow[0]) * bend[0] + (y - skin.elbow[1]) * bend[1]);
+          weights.wrist[k] = smooth(-14, 6, (x - skin.wrist[0]) * fore[0] + (y - skin.wrist[1]) * fore[1]);
+        }
+        return weights;
+      };
+      layer.weights = weigh(layer.rest);
+      // The outline of the drawing, a point for each unit of meta.json along it. While one drawing
+      // of the arm changes into the other, these say where the edge of each is (see deform).
+      const { edge, pixels } = this.trace(name);
+      layer.outline = { rest: edge, weights: weigh(edge) };
+      // How far from the elbow the hand comes out of the cuff: the first place along the forearm
+      // where more of what is drawn is skin than cloth.
+      const skinAt = new Float32Array(400);
+      const clothAt = new Float32Array(400);
+      for (let k = 0; k < pixels.length; k += 3) {
+        const x = side === 1 ? 2 * center - pixels[k] : pixels[k];
+        const from = Math.round((x - skin.elbow[0]) * fore[0] + (pixels[k + 1] - skin.elbow[1]) * fore[1]);
+        if (from >= 0 && from < 400) (pixels[k + 2] ? skinAt : clothAt)[from]++;
+      }
+      let cuff = Math.round(skin.wristLength * 0.6);
+      while (cuff < 399 && skinAt[cuff] <= clothAt[cuff]) cuff++;
+      layer.cuff = cuff;
+    }
+  }
+
+  /** The points on the edge of a part and all of its pixels, in the units of meta.json. */
+  trace(name) {
+    const box = this.meta.parts[name];
+    const width = Math.round(box.w);
+    const height = Math.round(box.h);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(this.images[name], 0, 0, width, height);
+    const { data } = context.getImageData(0, 0, width, height);
+    const solid = (x, y) => x >= 0 && y >= 0 && x < width && y < height && data[(y * width + x) * 4 + 3] >= 128;
+    const points = [];
+    // every pixel that is drawn: where it is, and whether it is skin (redder than it is blue)
+    const pixels = [];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (!solid(x, y)) continue;
+        const at = (y * width + x) * 4;
+        const px = box.x + ((x + 0.5) * box.w) / width;
+        const py = box.y + ((y + 0.5) * box.h) / height;
+        pixels.push(px, py, data[at] > data[at + 2] + 12 ? 1 : 0);
+        if (solid(x - 1, y) && solid(x + 1, y) && solid(x, y - 1) && solid(x, y + 1)) continue;
+        points.push(px, py);
       }
     }
+    return { edge: new Float32Array(points), pixels };
   }
 
   /**
@@ -431,11 +487,41 @@ export class Avatar2DView {
     const center = this.rig.center;
     return this.arms.map((arm, i) => {
       const sign = i === 0 ? -1 : 1;
-      const [upper, fore, , short] = arm.angles;
+      const [upper, fore] = arm.angles;
+      const short = this.foreshortening(arm);
       const out = Math.sin(upper) * skin.upperLength + Math.sin(fore) * skin.foreLength * short;
       const down = Math.cos(upper) * skin.upperLength + Math.cos(fore) * skin.foreLength * short;
       return [center + sign * (center - skin.shoulder[0] + out), skin.shoulder[1] + down];
     });
+  }
+
+  /**
+   * How much of its length the forearm shows (1 all of it, less as it points toward the viewer).
+   * While the view stays where it is (the arm is not raised from the shoulder), a hand that would
+   * leave the view to the side is brought in front of the body instead, as someone who talks to
+   * a camera keeps their hands in the picture.
+   */
+  foreshortening(arm) {
+    const { skin } = this;
+    const [upper, fore, , short] = arm.angles;
+    const wanted = Math.min(1, Math.max(0.4, short));
+    const sideways = Math.sin(fore) * skin.foreLength;
+    if (sideways <= 0) return wanted;
+    const room = this.reach(arm) - HAND_MARGIN - (this.rig.center - skin.shoulder[0]) - Math.sin(upper) * skin.upperLength;
+    return Math.min(wanted, Math.max(0.3, room / sideways));
+  }
+
+  /**
+   * How far to each side of the middle the view has to show for this arm. Only an arm that is
+   * raised from the shoulder widens it: the small gestures of talking stay inside the view, and
+   * the view stays where it is for them.
+   */
+  reach(arm) {
+    const { skin } = this;
+    const [upper, fore, , short] = arm.angles;
+    const half = VIEW.width / 2;
+    const tip = this.rig.center - skin.shoulder[0] + Math.sin(upper) * skin.upperLength + Math.sin(fore) * skin.foreLength * Math.min(1, Math.max(0.4, short));
+    return half + Math.max(0, tip + HAND_MARGIN - half) * smooth(0.34, 0.7, upper);
   }
 
   /**
@@ -447,12 +533,9 @@ export class Avatar2DView {
     const center = this.rig.center;
     let half = VIEW.width / 2;
     let top = VIEW.top;
-    for (const [i, [x, y]] of this.handTips().entries()) {
-      // only for an arm that is raised from the shoulder: the small gestures of talking stay
-      // inside the view, and the view stays where it is for them
-      const raised = smooth(0.5, 1.0, this.arms[i].angles[0]);
-      half = Math.max(half, half + (Math.abs(x - center) + 20 - half) * raised);
-      top = Math.min(top, top + (y - 26 - top) * raised);
+    for (const [i, [, y]] of this.handTips().entries()) {
+      half = Math.max(half, this.reach(this.arms[i]));
+      top = Math.min(top, top + (y - HAND_MARGIN - top) * smooth(0.5, 1.0, this.arms[i].angles[0]));
     }
     const w = Math.max(2 * half, VIEW.width * aspect);
     // A tall panel keeps the top of the head where it is and shows more of the body below.
@@ -633,12 +716,16 @@ export class Avatar2DView {
     // takes the shoulder up with it, and the body and the head lean a little the other way to
     // keep the balance.
     const raised = this.arms.map((arm) => smooth(1.5, 2.4, arm.angles[0]));
-    // How far the shoulder itself goes up, in the units of meta.json: a little as the arm leaves
-    // the side, and a good deal more once the arm is above level, when the collarbone turns up
-    // and the cloth of the sleeve gathers on the shoulder. (Measured on a rigged 3D figure, the
-    // outline over the shoulder is 0.03 of the height of the figure higher with the hand up than
-    // with the arm level.)
-    const lifts = this.arms.map((arm) => 4 * smooth(0.25, 1.5, arm.angles[0]) + 13 * smooth(1.3, 2.5, arm.angles[0]));
+    // How far the shoulder itself goes up, in the units of meta.json: none as the figure stands,
+    // more from the first of the way up to level than from the last of it, and more again once
+    // the arm is above level, when the collarbone turns up and the cloth of the sleeve gathers
+    // on the shoulder. (Measured on a rigged 3D figure, the outline over the shoulder is 0.02 of
+    // the height of the figure higher with the arm halfway to level than with it hanging, 0.04
+    // with it level and 0.07 with the hand up.)
+    const lifts = this.arms.map((arm) => {
+      const toLevel = Math.min(1, Math.max(0, (arm.angles[0] - ARM_REST[0]) / (1.6 - ARM_REST[0])));
+      return 26 * toLevel * (2 - toLevel) + 13 * smooth(1.3, 2.5, arm.angles[0]);
+    });
     // The cuffs and the drawstrings hang: they come after what carries them, like weights on
     // springs, and swing out a little before they settle.
     for (const [i, arm] of this.arms.entries()) {
@@ -765,13 +852,8 @@ export class Avatar2DView {
     // left of the picture leaves the body with a positive angle; the other arm is the mirror image.
     const mirror = ([x, y]) => [2 * centerX - x, y];
     const change = this.arms.map((arm) => smooth(ARM_CHANGE[0], ARM_CHANGE[1], arm.angles[0]));
-    for (const [name, kind, i] of ARM_DRAWINGS) {
-      const layer = this.layers[name];
-      // One drawing is always there in full, so the arm is never seen through: the held-out one
-      // comes in over the hanging one, and only then does the hanging one go.
-      layer.opacity = kind === "down" ? 1 - smooth(0.5, 1, change[i]) : smooth(0, 0.5, change[i]);
-      if (layer.opacity <= 0) continue;
-      const { rest, positions, weights } = layer;
+    // What places one drawing of one arm.
+    const settings = (kind, i) => {
       const part = this.skins[kind];
       const arm = this.arms[i];
       const right = i === 1;
@@ -779,64 +861,189 @@ export class Avatar2DView {
       const joint = (point) => (right ? mirror(point) : point);
       const shoulder = joint(part.shoulder);
       const elbow = joint(part.elbow);
-      const axis = [sign * part.foreAxis[0], part.foreAxis[1]];
-      const shoulderTurn = sign * (arm.angles[0] - part.upper);
-      const elbowTurn = sign * (arm.angles[1] - arm.angles[0] - (part.fore - part.upper));
-      // the hand and the cuff are a moment behind the forearm
-      const wristTurn = sign * (arm.angles[2] + this.drapes[i].behind * 0.8);
       // The drawings do not have their shoulders at quite the same place, nor bones of quite the
-      // same length: each takes those of the other as it changes into it, so that the two lie on
-      // each other while both are seen.
+      // same length: each takes those of the other as it changes into it, so that the two have
+      // their joints at the same places while both are seen.
       const other = this.skins[kind === "down" ? "out" : "down"];
       const toOther = kind === "down" ? change[i] : 1 - change[i];
-      const moveX = sign * (other.shoulder[0] - part.shoulder[0]) * toOther;
-      const moveY = (other.shoulder[1] - part.shoulder[1]) * toOther;
       const longer = part.upperLength * (other.upperLength / part.upperLength - 1) * toOther;
-      const foreScale = (1 + (other.foreLength / part.foreLength - 1) * toOther) * Math.min(1, Math.max(0.4, arm.angles[3]));
-      const shorter = 1 - foreScale;
+      const foreMatch = 1 + (other.foreLength / part.foreLength - 1) * toOther;
       const upperAxis = [sign * part.upperAxis[0], part.upperAxis[1]];
-      // how much narrower (or wider) the sleeve is drawn across the arm
-      const narrower = 1 - (1 + (other.width / part.width - 1) * toOther);
-      const elbowNow = [elbow[0] + upperAxis[0] * longer, elbow[1] + upperAxis[1] * longer];
+      const move = [sign * (other.shoulder[0] - part.shoulder[0]) * toOther, (other.shoulder[1] - part.shoulder[1]) * toOther];
+      const shoulderTurn = sign * (arm.angles[0] - part.upper);
+      const along = turn(upperAxis[0], upperAxis[1], [0, 0], Math.cos(shoulderTurn), Math.sin(shoulderTurn));
+      return {
+        part, shoulder, elbow, upperAxis, longer, foreMatch, move, shoulderTurn,
+        axis: [sign * part.foreAxis[0], part.foreAxis[1]],
+        elbowTurn: sign * (arm.angles[1] - arm.angles[0] - (part.fore - part.upper)),
+        // the turn of the elbow that makes the arm straight
+        straightTurn: -sign * (part.fore - part.upper),
+        // the hand and the cuff are a moment behind the forearm
+        wristTurn: sign * (arm.angles[2] + this.drapes[i].behind * 0.8),
+        // a forearm that points toward the viewer is seen shorter
+        foreScale: foreMatch * this.foreshortening(arm),
+        elbowNow: [elbow[0] + upperAxis[0] * longer, elbow[1] + upperAxis[1] * longer],
+        lift: lifts[i],
+        // where the shoulder is now, and the directions along and across the upper arm
+        origin: [shoulder[0] + move[0], shoulder[1] + move[1]],
+        along,
+        across: [-along[1], along[0]],
+      };
+    };
+    // Where a point of a drawing of the arm goes. `straight` gives the arm with the elbow and the
+    // wrist straight and at its full length, which is how the two drawings are compared.
+    const armPoint = (set, points, weights, index, straight) => {
+      const { part, shoulder, axis, upperAxis, longer, elbowNow } = set;
+      let x = points[2 * index];
+      let y = points[2 * index + 1];
+      const past = weights.elbow[index];
+      if (longer !== 0) {
+        // the upper arm at the length the two drawings share
+        const far = Math.min(1, Math.max(0, ((x - shoulder[0]) * upperAxis[0] + (y - shoulder[1]) * upperAxis[1]) / part.upperLength));
+        x += upperAxis[0] * longer * far;
+        y += upperAxis[1] * longer * far;
+      }
+      const foreScale = straight ? set.foreMatch : set.foreScale;
+      if (foreScale !== 1 && past > 0) {
+        const reach = (x - elbowNow[0]) * axis[0] + (y - elbowNow[1]) * axis[1];
+        x -= axis[0] * reach * (1 - foreScale) * past;
+        y -= axis[1] * reach * (1 - foreScale) * past;
+      }
+      const hand = weights.wrist[index];
+      if (!straight && hand > 0 && set.wristTurn !== 0) {
+        const reach = part.wristLength * foreScale;
+        const at = [elbowNow[0] + axis[0] * reach, elbowNow[1] + axis[1] * reach];
+        [x, y] = turn(x, y, at, Math.cos(hand * set.wristTurn), Math.sin(hand * set.wristTurn));
+      }
+      const elbowTurn = past * (straight ? set.straightTurn : set.elbowTurn);
+      if (elbowTurn !== 0) [x, y] = turn(x, y, elbowNow, Math.cos(elbowTurn), Math.sin(elbowTurn));
+      const upper = weights.shoulder[index];
+      const whole = upper * set.shoulderTurn;
+      if (whole !== 0) [x, y] = turn(x, y, shoulder, Math.cos(whole), Math.sin(whole));
+      x += set.move[0] * upper;
+      y += set.move[1] * upper - set.lift * smooth(-40, 10, weights.shoulderAlong[index]);
+      return [x, y];
+    };
+    // Where the outline of a drawing of the arm is when the arm is held straight: for each point
+    // of it, how far along the arm from the shoulder and how far across.
+    const measure = (set, { rest, weights }) => {
+      const count = rest.length / 2;
+      const along = new Float32Array(count);
+      const across = new Float32Array(count);
+      let end = 0;
+      for (let index = 0; index < count; index++) {
+        const [x, y] = armPoint(set, rest, weights, index, true);
+        along[index] = (x - set.origin[0]) * set.along[0] + (y - set.origin[1]) * set.along[1];
+        across[index] = (x - set.origin[0]) * set.across[0] + (y - set.origin[1]) * set.across[1];
+        if (along[index] > end) end = along[index];
+      }
+      return { along, across, end };
+    };
+    // The two edges of the arm from those points: how far each is from the line of the arm, at
+    // steps along it from the shoulder to the fingers. `where` takes a place along this drawing
+    // to the place along the arm that the two drawings share.
+    const edges = ({ along, across }, where) => {
+      const top = new Float32Array(EDGE_STEPS).fill(-Infinity);
+      const bottom = new Float32Array(EDGE_STEPS).fill(Infinity);
+      for (let index = 0; index < along.length; index++) {
+        const at = Math.floor((where(along[index]) - EDGE_FROM) / EDGE_STEP);
+        if (at < 0 || at >= EDGE_STEPS) continue;
+        if (across[index] > top[at]) top[at] = across[index];
+        if (across[index] < bottom[at]) bottom[at] = across[index];
+      }
+      // a step the drawing does not reach takes the edge of the nearest one it does
+      let first = 0;
+      while (first < EDGE_STEPS && top[first] === -Infinity) first++;
+      let last = first;
+      for (let at = first; at < EDGE_STEPS; at++) {
+        if (top[at] === -Infinity) { top[at] = top[last]; bottom[at] = bottom[last]; } else last = at;
+      }
+      for (let at = 0; at < first && first < EDGE_STEPS; at++) { top[at] = top[first]; bottom[at] = bottom[first]; }
+      for (const line of [top, bottom]) {
+        for (let pass = 0; pass < 2; pass++) {
+          let before = line[0];
+          for (let at = 0; at < EDGE_STEPS - 1; at++) {
+            const here = line[at];
+            line[at] = (before + 2 * here + line[at + 1]) / 4;
+            before = here;
+          }
+        }
+      }
+      return { top, bottom };
+    };
+    const edgeAt = (line, s) => {
+      const at = Math.min(EDGE_STEPS - 1.001, Math.max(0, (s - EDGE_FROM) / EDGE_STEP - 0.5));
+      const from = Math.floor(at);
+      return line[from] + (line[from + 1] - line[from]) * (at - from);
+    };
+    // While one drawing of an arm changes into the other, the two are given the same outline.
+    // With the arm held straight, the elbow, the end of the cuff and the fingertips of each
+    // drawing are taken to where they lie between the two, and at each place along the arm each
+    // edge of each drawing is moved across the arm to where it lies between the two: nearer the
+    // hanging drawing at first, nearer the held-out one at the end. So nothing of the outline is
+    // anywhere else in the next picture, whichever drawing is seen.
+    const matched = (i) => {
+      const mix = change[i];
+      const names = { down: ARM_DRAWINGS.find((entry) => entry[1] === "down" && entry[2] === i)[0], out: ARM_DRAWINGS.find((entry) => entry[1] === "out" && entry[2] === i)[0] };
+      const made = {};
+      for (const kind of ["down", "out"]) {
+        const set = settings(kind, i);
+        const elbow = set.part.upperLength + set.longer;
+        made[kind] = { set, elbow, cuff: elbow + this.layers[names[kind]].cuff * set.foreMatch, points: measure(set, this.layers[names[kind]].outline) };
+      }
+      const cuff = made.down.cuff + (made.out.cuff - made.down.cuff) * mix;
+      const end = made.down.points.end + (made.out.points.end - made.down.points.end) * mix;
+      const result = {};
+      for (const kind of ["down", "out"]) {
+        const own = made[kind];
+        const where = (s) => {
+          if (s <= own.elbow) return s;
+          if (s < own.cuff) return own.elbow + ((s - own.elbow) * (cuff - own.elbow)) / (own.cuff - own.elbow);
+          return cuff + ((s - own.cuff) * (end - cuff)) / Math.max(1, own.points.end - own.cuff);
+        };
+        result[kind] = { where, ...edges(own.points, where) };
+      }
+      return result;
+    };
+    const lines = {};
+    for (const [name, kind, i] of ARM_DRAWINGS) {
+      const layer = this.layers[name];
+      // One drawing is always there in full, so the arm is never seen through: the held-out one
+      // comes in over the hanging one, and only then does the hanging one go.
+      layer.opacity = kind === "down" ? 1 - smooth(0.5, 1, change[i]) : smooth(0, 0.5, change[i]);
+      if (layer.opacity <= 0) continue;
+      const { rest, positions, weights } = layer;
+      const set = settings(kind, i);
+      const changing = change[i] > 0 && change[i] < 1;
+      if (changing) lines[i] ??= matched(i);
+      const own = changing ? lines[i][kind] : null;
+      const mix = change[i];
+      // a forearm that is seen shorter is as much shorter in what is added along it
+      const seen = set.foreScale / set.foreMatch;
       for (let k = 0; k < rest.length; k += 2) {
         const index = k >> 1;
-        let x = rest[k];
-        let y = rest[k + 1];
-        const past = weights.elbow[index];
-        if (narrower !== 0) {
-          // The sleeve at the width the two drawings share, measured from the middle of the arm.
-          // The cloth on the shoulder and the hand keep theirs.
-          const keep = narrower * (1 - weights.wrist[index]);
-          const acrossUpper = -(x - shoulder[0]) * upperAxis[1] + (y - shoulder[1]) * upperAxis[0];
-          const acrossFore = -(x - elbow[0]) * axis[1] + (y - elbow[1]) * axis[0];
-          const upperShare = keep * (1 - past) * weights.shoulder[index];
-          x -= -upperAxis[1] * acrossUpper * upperShare - axis[1] * acrossFore * keep * past;
-          y -= upperAxis[0] * acrossUpper * upperShare + axis[0] * acrossFore * keep * past;
+        let [x, y] = armPoint(set, rest, weights, index, false);
+        if (changing) {
+          const [sx, sy] = armPoint(set, rest, weights, index, true);
+          const s = (sx - set.origin[0]) * set.along[0] + (sy - set.origin[1]) * set.along[1];
+          const a = (sx - set.origin[0]) * set.across[0] + (sy - set.origin[1]) * set.across[1];
+          const shared = own.where(s);
+          const top = edgeAt(own.top, shared);
+          const bottom = edgeAt(own.bottom, shared);
+          const topDown = edgeAt(lines[i].down.top, shared);
+          const bottomDown = edgeAt(lines[i].down.bottom, shared);
+          const topNow = topDown + (edgeAt(lines[i].out.top, shared) - topDown) * mix;
+          const bottomNow = bottomDown + (edgeAt(lines[i].out.bottom, shared) - bottomDown) * mix;
+          const wide = top - bottom;
+          const scale = wide > 6 ? Math.min(2.5, Math.max(0.4, (topNow - bottomNow) / wide)) : 1;
+          const moved = (topNow + bottomNow) / 2 + (a - (top + bottom) / 2) * scale - a;
+          const further = (shared - s) * seen;
+          // past the elbow and the wrist, along and across the arm are turned as they are
+          const turned = weights.elbow[index] * (set.elbowTurn - set.straightTurn) + weights.wrist[index] * set.wristTurn;
+          const [dx, dy] = turn(set.across[0] * moved + set.along[0] * further, set.across[1] * moved + set.along[1] * further, [0, 0], Math.cos(turned), Math.sin(turned));
+          x += dx;
+          y += dy;
         }
-        if (longer !== 0) {
-          // the upper arm at the length the two drawings share
-          const far = Math.min(1, Math.max(0, ((x - shoulder[0]) * upperAxis[0] + (y - shoulder[1]) * upperAxis[1]) / part.upperLength));
-          x += upperAxis[0] * longer * far;
-          y += upperAxis[1] * longer * far;
-        }
-        if (shorter !== 0 && past > 0) {
-          // a forearm that points toward the viewer is seen shorter
-          const along = (x - elbowNow[0]) * axis[0] + (y - elbowNow[1]) * axis[1];
-          x -= axis[0] * along * shorter * past;
-          y -= axis[1] * along * shorter * past;
-        }
-        const hand = weights.wrist[index];
-        if (hand > 0 && wristTurn !== 0) {
-          const reach = part.wristLength * foreScale;
-          const at = [elbowNow[0] + axis[0] * reach, elbowNow[1] + axis[1] * reach];
-          [x, y] = turn(x, y, at, Math.cos(hand * wristTurn), Math.sin(hand * wristTurn));
-        }
-        if (past > 0) [x, y] = turn(x, y, elbowNow, Math.cos(past * elbowTurn), Math.sin(past * elbowTurn));
-        const upper = weights.shoulder[index];
-        const whole = upper * shoulderTurn;
-        if (whole !== 0) [x, y] = turn(x, y, shoulder, Math.cos(whole), Math.sin(whole));
-        x += moveX * upper;
-        y += moveY * upper - lifts[i] * smooth(-40, 10, weights.shoulderAlong[index]);
         place(positions, k, x, y, shoulderY);
       }
     }
