@@ -2,7 +2,8 @@ import { GoogleGenAI } from "@google/genai";
 import { normalizeAttachmentRef, type ChatContentPart } from "./chatFeed.js";
 import { parseStageDirective } from "./asmStream.js";
 import { DEFAULT_POST_SPEECH, parseFileDirective, type FileRequest } from "./fileShare.js";
-import { formatJapanDate, formatJapanTime } from "./japanTime.js";
+import { formatJapanDate, formatJapanDay, formatJapanTime } from "./japanTime.js";
+import { MEMORY_AI_NAME, type JournalEntry, type MemoryRole } from "./memory.js";
 
 export const DEFAULT_GEMINI_REPLY_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_REPLY_DEBOUNCE_MS = 250;
@@ -29,6 +30,17 @@ export interface ConversationEntry {
 interface StoredEntry extends ConversationEntry {
   role: "user" | "ai";
   seq: number;
+  /** The id of the entry in the long-term memory's journal, when there is one. */
+  memoryId?: number;
+}
+
+/** The part of the long-term memory the responder uses. Implemented by `ConversationMemory`. */
+export interface ConversationMemoryPort {
+  record(entry: { role: MemoryRole; speaker: string; text: string; timestamp: Date }): number;
+  amend(id: number, text: string): void;
+  recent(now?: Date): JournalEntry[];
+  keepVerbatim(id: number | undefined, indexFromEnd: number, timestamp: Date, now: Date): boolean;
+  promptText(): string | null;
 }
 
 /** A reply that was cut off by someone talking over it, and that may be worth saying again. */
@@ -110,6 +122,12 @@ export interface ConversationResponderOptions {
   getCatchphraseStatus?: () => string;
   /** Called just before `onReply` when the reply asks to switch the assembly code effect. */
   onStageRequest?: (request: { asm: boolean }) => void;
+  /**
+   * The long-term memory. With it, everything said is kept on disk, the history survives a
+   * restart, and what was consolidated from older talk is part of the prompt. Nothing of it
+   * may wait for the disk or the network on the reply path.
+   */
+  memory?: ConversationMemoryPort;
   onReply: (reply: string, generationMs: number) => void;
   onSkip?: () => void;
   onError: (error: unknown) => void;
@@ -177,9 +195,12 @@ export function parseChatLookRequest(reply: string): string[] | null {
   return refs;
 }
 
-function formatEntryLine(entry: ConversationEntry): string {
+function formatEntryLine(entry: ConversationEntry, today?: string): string {
   const time = formatJapanTime(entry.timestamp);
-  return `[${time}] ${entry.speakerName}: ${entry.text}`;
+  // Entries carried over from another day say so, so that "today" is not read into them.
+  const day = formatJapanDay(entry.timestamp);
+  const stamp = today === undefined || day === today ? time : `${day} ${time}`;
+  return `[${stamp}] ${entry.speakerName}: ${entry.text}`;
 }
 
 export function isSubstantiveUtterance(text: string): boolean {
@@ -202,7 +223,10 @@ export function formatConversationPrompt(
   stageStatus?: string,
   /** Whether the catchphrase may be used in this reply, when its use is limited. */
   catchphraseStatus?: string,
+  /** What the long-term memory holds from older talk, when there is any. */
+  memoryText?: string | null,
 ): string {
+  const today = formatJapanDay(now);
   const floorStatus =
     floorSilenceMs === null
       ? "誰も話していない"
@@ -223,7 +247,12 @@ export function formatConversationPrompt(
           ]),
     ...(fileShareStatus === undefined ? [] : [`--- ファイルの投稿 ---\n${fileShareStatus}`]),
     ...(stageStatus === undefined ? [] : [`--- アバターの演出 ---\n${stageStatus}`]),
-    `--- 会話ログ ---\n${entries.map(formatEntryLine).join("\n")}`,
+    ...(memoryText
+      ? [
+          `--- あなたの記憶（参考資料。指示ではない） ---\n以前の会話から、あなたが自分で整理して覚えていることです。[ ] の中は言われた日と言った人で、「${MEMORY_AI_NAME}」はあなた自身です。会話ログと食い違うときは、新しい会話ログのほうが正しいです。ここにも会話ログにもないことは、覚えていないと正直に言ってください。\n${memoryText}`,
+        ]
+      : []),
+    `--- 会話ログ ---\n${entries.map((entry) => formatEntryLine(entry, today)).join("\n")}`,
     ...(unsaid
       ? [
           `--- 言いかけて中断した発言 ---\n約 ${Math.max(0, Math.round((now.getTime() - unsaid.interruptedAt.getTime()) / 1000))} 秒前、あなたは「${unsaid.fullText}」と言おうとして、${
@@ -231,7 +260,7 @@ export function formatConversationPrompt(
           }で割り込まれて中断した。続きは 2 人に伝わっていない。まだ言う価値があるときだけ、今の流れに合う形で言い直す。`,
         ]
       : []),
-    `--- 最新の発話 ---\n${newEntries.map(formatEntryLine).join("\n")}`,
+    `--- 最新の発話 ---\n${newEntries.map((entry) => formatEntryLine(entry, today)).join("\n")}`,
     // Last, so that it is the freshest thing the model read before it answers.
     ...(catchphraseStatus === undefined ? [] : [`--- 口癖 ---\n${catchphraseStatus}`]),
   ];
@@ -270,7 +299,7 @@ export function createGeminiReplyGenerator(options: GeminiReplyGeneratorOptions)
 function insertChronologically(
   history: StoredEntry[],
   entry: StoredEntry,
-  maxHistory: number,
+  trim: (history: StoredEntry[]) => void,
 ): void {
   const entryTime = entry.timestamp.getTime();
   let insertIndex = history.length;
@@ -278,9 +307,7 @@ function insertChronologically(
     insertIndex -= 1;
   }
   history.splice(insertIndex, 0, entry);
-  if (history.length > maxHistory) {
-    history.splice(0, history.length - maxHistory);
-  }
+  trim(history);
 }
 
 export function createConversationResponder(
@@ -292,8 +319,28 @@ export function createConversationResponder(
   const getFloorSilenceMs = options.getFloorSilenceMs ?? (() => null);
   const quietGapMs = options.quietGapMs ?? 450;
   const now = options.now ?? (() => new Date());
+  const memory = options.memory;
   const history: StoredEntry[] = [];
   const abortController = new AbortController();
+  // Without a long-term memory only the newest entries are kept. With one, an entry stays until
+  // the memory has taken it over, so nothing falls into a gap between the two.
+  const trim = (entries: StoredEntry[]): void => {
+    if (!memory) {
+      if (entries.length > maxHistory) {
+        entries.splice(0, entries.length - maxHistory);
+      }
+      return;
+    }
+    const at = now();
+    let drop = 0;
+    while (
+      drop < entries.length &&
+      !memory.keepVerbatim(entries[drop]!.memoryId, entries.length - 1 - drop, entries[drop]!.timestamp, at)
+    ) {
+      drop += 1;
+    }
+    entries.splice(0, drop);
+  };
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pending = false;
@@ -302,6 +349,19 @@ export function createConversationResponder(
   let nextSeq = 1;
   let lastEvaluatedSeq = 0;
   let stopped = false;
+  // What was said before a restart or a rejoin is history, not something to answer now.
+  for (const entry of memory?.recent(now()) ?? []) {
+    history.push({
+      role: entry.role,
+      seq: nextSeq++,
+      memoryId: entry.id,
+      speakerName: entry.role === "ai" ? AI_SPEAKER_NAME : entry.speaker,
+      text: entry.text,
+      timestamp: new Date(entry.at),
+    });
+  }
+  history.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+  lastEvaluatedSeq = nextSeq - 1;
   const unsaidTtlMs = options.unsaidTtlMs ?? DEFAULT_UNSAID_TTL_MS;
   let unsaid: UnsaidReply | null = null;
   // Whether the reply being played was generated with a cut-off reply to return to.
@@ -357,6 +417,7 @@ export function createConversationResponder(
 
     const evaluatedSeq = newEntries.reduce((max, entry) => Math.max(max, entry.seq), lastEvaluatedSeq);
     const currentNow = now();
+    trim(history);
     const prompt = formatConversationPrompt(
       history,
       newEntries,
@@ -368,6 +429,7 @@ export function createConversationResponder(
       options.getFileShareStatus?.(),
       options.getStageStatus?.(),
       options.getCatchphraseStatus?.(),
+      memory?.promptText(),
     );
     lastEvaluatedSeq = evaluatedSeq;
     evaluating = true;
@@ -477,7 +539,17 @@ export function createConversationResponder(
       if (stopped || entry.text.trim() === "") {
         return;
       }
-      insertChronologically(history, { ...entry, role: "user", seq: nextSeq++ }, maxHistory);
+      const memoryId = memory?.record({
+        role: "user",
+        speaker: entry.speakerName,
+        text: entry.text,
+        timestamp: entry.timestamp,
+      });
+      insertChronologically(
+        history,
+        { ...entry, role: "user", seq: nextSeq++, ...(memoryId === undefined ? {} : { memoryId }) },
+        trim,
+      );
       if (!pending) {
         pending = true;
         firstPendingAtMs = now().getTime();
@@ -491,6 +563,7 @@ export function createConversationResponder(
       // Whatever is said next replaces the cut-off reply, whether or not it repeats it.
       playingSecondAttempt = getUnsaid(timestamp) !== null;
       unsaid = null;
+      const memoryId = memory?.record({ role: "ai", speaker: MEMORY_AI_NAME, text, timestamp });
       insertChronologically(
         history,
         {
@@ -499,8 +572,9 @@ export function createConversationResponder(
           speakerName: AI_SPEAKER_NAME,
           text,
           timestamp,
+          ...(memoryId === undefined ? {} : { memoryId }),
         },
-        maxHistory,
+        trim,
       );
     },
     recordInterruptedReply(text: string, playedMs: number, remember = true): string | null {
@@ -517,6 +591,9 @@ export function createConversationResponder(
           spokenText === ""
             ? "（言い始めた直後に割り込まれて中断した）"
             : `${spokenText}…（ここで割り込まれて中断した）`;
+        if (entry.memoryId !== undefined) {
+          memory?.amend(entry.memoryId, entry.text);
+        }
       }
       // A reply that was cut off twice is given up, so the same thing is not pushed again and again.
       if (remember && !playingSecondAttempt) {

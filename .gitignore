@@ -11,3 +11,5 @@ share/*
 !share/README.md
 avatar/*
 !avatar/README.md
+memory/*
+!memory/README.md
