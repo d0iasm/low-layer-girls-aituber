@@ -7,7 +7,7 @@
 - ファイルを置き換えると、開いているデバッグ画面が 10 秒以内に読み直します（Bot の再起動は不要）。新しいファイルが読めないときは、表示中のモデルをそのまま使います。
 - `noa.vrm` は `python3 scripts/make_noa_vrm.py avatar/noa.vrm` で作れます（numpy・Pillow が必要）。ファイルに埋め込まれた利用条件は、再配布と改変を認めていません。
 - `placeholder.vrm` は pixiv Inc. の `VRM1_Constraint_Twist_Sample`（再配布・改変可、クレジット表記不要）です。
-- `2d-src/`: 2D アバターの元画像。`tpose/` が今のパーツの元（4K の絵と、描かせるときの指示文 `p_*.txt`）、直下は T ポーズにする前の版です。
+- `2d-src/`: 2D アバターの元画像。`tpose/` が今のパーツの元（4K の絵と、描かせるときの指示文 `p_*.txt`）、直下は T ポーズにする前の版です。`design/` はデザインを決めたときの、3 人を並べた案 A〜C です（ノアは案 A に決定）。
 - `samples/`: 腕と服の動きを調べるための見本の VRM（`samples/README.md` を参照）。
 - 上に挙げたもの以外（演出の状態 `state.json` など）は Git 管理外です。
 
