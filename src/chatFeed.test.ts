@@ -11,6 +11,7 @@ import { formatChatChannelList, hasMessageContentAccess } from "./discord.js";
 import {
   createConversationResponder,
   formatConversationPrompt,
+  parseAttachmentNotes,
   parseChatLookRequest,
   type ReplyInput,
 } from "./responder.js";
@@ -101,6 +102,17 @@ test("chat feed lists recent posts, prefetches images, and loads attachments on 
   // The image came from the prefetch cache, and the off-Discord URL was never requested.
   assert.deepEqual(calls, [`${CDN}/a.png`, `${CDN}/notes.txt`]);
 
+  // A remembered description shows up in the index and marks the attachment as seen.
+  assert.deepEqual(feed.refsWithoutNote(["F1", "F2", "F9"]), ["F1", "F2"]);
+  feed.setNote("F1", "青い髪の\nショートヘア");
+  feed.setNote("F9", "存在しない");
+  assert.deepEqual(feed.refsWithoutNote(["F1", "F2"]), ["F2"]);
+  assert.match(feed.formatIndex()!, /F1 a\.png（画像 512x768, 2KB）〔見た内容: 青い髪の ショートヘア〕/);
+  assert.deepEqual(
+    [...parseAttachmentNotes("F1: 青い髪。F12 とは別。 F2：赤い髪\nF3 : 緑")],
+    [["F1", "青い髪。F12 とは別。"], ["F2", "赤い髪"], ["F3", "緑"]],
+  );
+
   // No refs means the newest post that has attachments.
   const newest = await feed.loadAttachments([]);
   assert.equal(newest.filter((part) => part.type === "image").length, 1);
@@ -137,6 +149,7 @@ test("responder opens attachments only when the model asks, and never speaks the
   const replies: string[] = [];
   const looks: string[][] = [];
   const fillers: string[][] = [];
+  const remembered: string[][] = [];
   let skips = 0;
   let script: Array<string | null> = [];
   const makeResponder = (withChat: boolean) =>
@@ -153,6 +166,9 @@ test("responder opens attachments only when the model asks, and never speaks the
             chatContext: {
               formatIndex: () => "[12:00:00Z] hikalium: 候補 ［添付: F1 a.png（画像, 2KB）］",
               resolveRefs: (refs: readonly string[]) => refs.filter((ref) => ref === "F1"),
+              rememberLook: (refs: readonly string[]) => {
+                remembered.push([...refs]);
+              },
               loadAttachments: async (refs: readonly string[]) => {
                 looks.push([...refs]);
                 return [{ type: "image", data: "QUJD", mime_type: "image/png" }] as ChatContentPart[];
@@ -189,6 +205,7 @@ test("responder opens attachments only when the model asks, and never speaks the
   await say(responder, "ノア、貼った画像どれがいい？");
   assert.deepEqual(looks, [["F1"]]);
   assert.deepEqual(fillers, [["F1"]]);
+  assert.deepEqual(remembered, [["F1"]]);
   assert.equal(inputs.length, 3);
   const second = inputs[2] as ChatContentPart[];
   assert.ok(Array.isArray(second));

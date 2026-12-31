@@ -35,6 +35,8 @@ export type ReplyInput = string | ChatContentPart[];
 export interface ChatContextSource {
   formatIndex(): string | null;
   resolveRefs(refs: readonly string[]): string[];
+  /** Called, without being awaited, with what was just opened so it can be remembered for later replies. */
+  rememberLook?(refs: readonly string[], parts: readonly ChatContentPart[]): void;
   loadAttachments(refs: readonly string[], signal?: AbortSignal): Promise<ChatContentPart[]>;
 }
 
@@ -94,6 +96,18 @@ export function parseReplyText(raw: string | undefined): string | null {
     return null;
   }
   return normalized;
+}
+
+/** Parses `F1: 説明 F2: 説明` (line breaks optional) into a description per ref. */
+export function parseAttachmentNotes(raw: string): Map<string, string> {
+  const notes = new Map<string, string>();
+  for (const match of raw.matchAll(/F(\d+)\s*[:：]\s*([\s\S]*?)(?=\s*F\d+\s*[:：]|$)/g)) {
+    const note = match[2]!.replace(/\s+/g, " ").trim();
+    if (note !== "") {
+      notes.set(`F${Number(match[1])}`, note);
+    }
+  }
+  return notes;
 }
 
 /**
@@ -305,6 +319,7 @@ export function createConversationResponder(
             if (stopped || abortController.signal.aborted) {
               return;
             }
+            options.chatContext.rememberLook?.(existingRefs, parts);
           }
           options.onChatLook?.(existingRefs, performance.now() - loadStartedAt);
           reply = await options.generator.generate(

@@ -8,7 +8,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/index.ts`: 起動と `SIGINT` / `SIGTERM` の終了処理
 - `src/config.ts`: 環境変数の読み込み・検証・秘密情報マスキング
 - `src/discord.ts`: `/join`・`/leave` 登録、単一 VC セッション管理、起動時・入室時の自動参加と自動退出、文字起こし・返答・再生実行
-- `src/chatFeed.ts`: テキストチャットの直近投稿（本文・添付）のリングバッファ、返答プロンプト用の一覧整形、Discord CDN 限定の添付ダウンロード（画像は投稿時に先読み）
+- `src/chatFeed.ts`: テキストチャットの直近投稿（本文・添付）のリングバッファ、返答プロンプト用の一覧整形、Discord CDN 限定の添付ダウンロード（画像は投稿時に先読み）、一度開いた添付の「見た内容」メモ
 - `src/chatLogger.ts`: Discord チャット向け起動ログ（`BOT` のみ）のフィルタリング、1.2 秒バッチ送信、2000 文字分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、`prism-media`（`opusscript`）によるデコード、発話切り出し（無音スキップ・30 秒分割）、ログ整形
 - `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外（`@discordjs/voice` の復号失敗対策）
