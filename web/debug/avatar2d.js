@@ -1,17 +1,49 @@
-// The 2D avatar of the debug view: one illustration deformed on a mesh (in the manner of Live2D),
-// with eye and mouth parts swapped in. It takes the same pose that drives the VRM model.
+// The 2D avatar of the debug view: one illustration deformed on a mesh (in the manner of Live2D).
+// It takes the same pose that drives the VRM model.
 //
 // The parts in avatar2d/ are cut from the illustration by scripts/avatar2d/build_assets.py:
-// base.png is the whole figure, the others are patches that replace the eyes or the mouth.
+// base.png is the whole figure, blink.png and happy.png replace the eyes, and nomouth.png covers
+// the drawn mouth with skin. The mouth itself is drawn here, as one shape that opens the way a
+// jaw does: the upper lip stays where it is and the lower lip goes down with the chin.
 
-const PARTS = ["base", "blink", "happy", "a", "i", "u", "e", "o"];
-// Mouth patches in the order of the pose's vowels: aa ih ou ee oh.
-const MOUTHS = ["a", "i", "u", "e", "o"];
+const PARTS = ["base", "blink", "happy", "nomouth"];
+// What each vowel does to the mouth, in the order of the pose's vowels (aa ih ou ee oh):
+// how far the jaw drops (1 = the widest this face opens), the width of the mouth against the
+// closed mouth, and how round the lips are.
+const VOWEL_SHAPES = [
+  { jaw: 0.85, width: 1.0, round: 0.25 },
+  { jaw: 0.24, width: 1.1, round: 0.0 },
+  { jaw: 0.22, width: 0.66, round: 0.9 },
+  { jaw: 0.5, width: 1.05, round: 0.1 },
+  { jaw: 0.62, width: 0.76, round: 1.0 },
+];
+// Ordinary talk opens the mouth a good deal less than its limit.
+const TALK_OPENING = 0.8;
+// The widest opening, as lip-to-lip distance against the width of the closed mouth. A relaxed
+// human jaw in conversation opens about a third of the mouth's width.
+const MAX_OPENING = 0.5;
+// The mouth follows its target like a damped spring, so it cannot jump between shapes: a full
+// change takes about a tenth of a second, as jaws and lips do.
+const MOUTH_STIFFNESS = 34;
+const LIP_LINE = "#7a5256";
+const MOUTH_INSIDE = "#9c4450";
+const TONGUE = "#e98e96";
 const GRID_X = 28;
 const GRID_Y = 38;
 // Places in the illustration, in its pixels.
-const NECK = { x: 448, y: 236 };
-const FACE = { x: 447, y: 168, rx: 150, ry: 165 };
+// The neck leaves the collar at its base; the head tilts around that point. Above the chin the
+// head is rigid, and the neck between the two bends.
+const NECK = { x: 448, y: 252, chin: 224 };
+// The middle of the face and the reach of the skull around it, for turning and nodding.
+const FACE = { x: 447, y: 172, rx: 118, up: 128, down: 70 };
+// How far the surface of the face is from the axis the head turns on.
+const HEAD_RADIUS = 72;
+// Limits of the head against the shoulders, in radians: a person who is standing and talking
+// stays well inside the range of the neck.
+const HEAD_LIMIT = { yaw: 0.2, pitch: 0.12, roll: 0.1 };
+// The head follows the pose like a damped spring, so a turn takes about a third of a second.
+const HEAD_STIFFNESS = 9;
+const CHIN = { x: 447, y: 224, rx: 46, ry: 26, top: 200 };
 const FEET_Y = 1175;
 // What a view shows at least: the bust, from just above the hair.
 const BUST = { width: 540, height: 540, top: -18 };
@@ -38,9 +70,13 @@ export class Avatar2DView {
     this.ready = false;
     this.width = 0;
     this.height = 0;
+    // yaw, pitch and roll of the head, each with its speed
+    this.head = { angles: [0, 0, 0], speeds: [0, 0, 0] };
     this.hair = 0;
     this.hairSpeed = 0;
     this.faceKey = "";
+    // jaw, width and roundness of the mouth, each with its speed
+    this.mouth = { jaw: 0, width: 1, round: 0, speeds: [0, 0, 0] };
     const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true });
     if (!gl) throw new Error("WebGL を使えません。");
     this.gl = gl;
@@ -134,22 +170,104 @@ export class Avatar2DView {
     return { x: this.meta.width / 2 - w / 2, y: BUST.top, w, h: w / aspect };
   }
 
+  /** Moves the mouth toward what the pose asks for, no faster than a mouth moves. */
+  moveMouth(pose, delta) {
+    const total = pose.vowels.reduce((a, b) => a + b, 0) || 1;
+    const open = Math.min(1, Math.max(0, pose.open));
+    let jaw = 0;
+    let width = 0;
+    let round = 0;
+    for (const [index, shape] of VOWEL_SHAPES.entries()) {
+      const weight = pose.vowels[index] / total;
+      jaw += weight * shape.jaw;
+      width += weight * shape.width;
+      round += weight * shape.round;
+    }
+    // A closed mouth is the drawn one, whatever vowel the pose still names.
+    const targets = [jaw * open * TALK_OPENING, 1 + (width - 1) * open, round * open];
+    const mouth = this.mouth;
+    const values = [mouth.jaw, mouth.width, mouth.round];
+    const steps = Math.max(1, Math.ceil(delta / 0.012));
+    const dt = Math.min(delta, 0.1) / steps;
+    for (let step = 0; step < steps; step++) {
+      for (let i = 0; i < 3; i++) {
+        mouth.speeds[i] += ((targets[i] - values[i]) * MOUTH_STIFFNESS ** 2 - mouth.speeds[i] * 2 * MOUTH_STIFFNESS) * dt;
+        values[i] += mouth.speeds[i] * dt;
+      }
+    }
+    mouth.jaw = Math.min(1, Math.max(0, values[0]));
+    mouth.width = Math.min(1.15, Math.max(0.6, values[1]));
+    mouth.round = Math.min(1, Math.max(0, values[2]));
+  }
+
+  /** The mouth as one outline: the closed line of the illustration, opened by the jaw. */
+  paintMouth(context) {
+    const { x, y, halfWidth, sag } = this.meta.mouth;
+    const { jaw, width, round } = this.mouth;
+    const w = halfWidth * width;
+    const opening = 2 * halfWidth * MAX_OPENING * jaw;
+    // The upper lip hardly moves; rounded lips lift it a little. The rest is the lower lip.
+    const upper = opening * (0.12 + 0.2 * round);
+    const lower = opening - upper;
+    // The corners are drawn together and slightly down as the mouth opens, which flattens the smile.
+    const cornerY = y + opening * 0.1;
+    const curve = sag * (1 - 0.6 * Math.min(1, jaw * 2));
+    const edge = (side) => {
+      const points = [];
+      for (let i = 0; i <= 20; i++) {
+        const t = (i / 20) * 2 - 1;
+        // from a lens with pointed corners to an ellipse
+        const lens = 1 - t * t;
+        const profile = lens + (Math.sqrt(lens) - lens) * round;
+        const middle = cornerY + curve * lens;
+        points.push([x + w * t, middle + (side < 0 ? -upper : lower) * profile]);
+      }
+      return points;
+    };
+    const top = edge(-1);
+    const bottom = edge(1).reverse();
+    const outline = new Path2D();
+    for (const [i, [px, py]] of [...top, ...bottom].entries()) {
+      if (i === 0) outline.moveTo(px, py);
+      else outline.lineTo(px, py);
+    }
+    outline.closePath();
+    context.save();
+    if (opening > 0.6) {
+      context.fillStyle = MOUTH_INSIDE;
+      context.fill(outline);
+      context.save();
+      context.clip(outline);
+      // the tongue rises from the lower lip as the jaw drops
+      context.globalAlpha = Math.min(1, opening / 6);
+      context.fillStyle = TONGUE;
+      context.beginPath();
+      context.ellipse(x, cornerY + curve + lower + opening * 0.15, w * 0.6, lower * 0.6, 0, 0, Math.PI * 2);
+      context.fill();
+      context.restore();
+    }
+    context.lineJoin = "round";
+    context.lineCap = "round";
+    context.lineWidth = 2.1;
+    context.strokeStyle = LIP_LINE;
+    context.stroke(outline);
+    context.restore();
+  }
+
   /** Eyes and mouth for this pose, painted over the base illustration. */
   paintFace(pose) {
     const happy = pose.surprise > 0.5 ? 0 : smooth(0.55, 0.9, pose.smile);
     const blink = Math.max(pose.blinkLeft, pose.blinkRight) * (1 - happy);
-    const total = pose.vowels.reduce((a, b) => a + b, 0) || 1;
-    const open = Math.min(1, pose.open * 1.25);
-    const weights = pose.vowels.map((value) => (open * value) / total);
+    const { jaw, width, round } = this.mouth;
     // The canvas is uploaded as a texture only when what it shows has changed.
-    const key = [blink, happy, ...weights].map((value) => Math.round(value * 40)).join(",");
+    const key = [blink, happy, jaw * 4, width * 4, round].map((value) => Math.round(value * 40)).join(",");
     if (key === this.faceKey) return false;
     this.faceKey = key;
 
     const context = this.faceContext;
-    const { parts, width, height } = this.meta;
+    const { parts, width: imageWidth, height: imageHeight } = this.meta;
     context.globalAlpha = 1;
-    context.clearRect(0, 0, width, height);
+    context.clearRect(0, 0, imageWidth, imageHeight);
     context.drawImage(this.images.base, 0, 0);
     const put = (name, alpha) => {
       if (alpha <= 0.004) return;
@@ -158,35 +276,38 @@ export class Avatar2DView {
     };
     put("blink", blink);
     put("happy", happy);
-    // Each mouth covers the ones painted before it, so its alpha is its share of what is still
-    // visible below it. The result is the weighted mix of the shapes over the closed mouth.
-    let rest = weights.reduce((a, b) => a + b, 0);
-    for (const [index, name] of MOUTHS.entries()) {
-      const below = 1 - (rest - weights[index]);
-      put(name, below > 1e-6 ? weights[index] / below : 0);
-      rest -= weights[index];
-    }
+    put("nomouth", 1);
     context.globalAlpha = 1;
+    this.paintMouth(context);
     return true;
   }
 
   /** Moves the mesh: the head turns on the neck, the chest breathes, the body sways. */
   deform(pose, delta) {
     const view = this.frame();
-    const roll = -pose.roll * 1.6;
-    const yaw = pose.yaw * 190;
-    const pitch = -pose.pitch * 150;
+    const step = Math.min(delta, 0.05);
+    const limits = [HEAD_LIMIT.yaw, HEAD_LIMIT.pitch, HEAD_LIMIT.roll];
+    const { angles, speeds } = this.head;
+    for (const [i, target] of [pose.yaw, -pose.pitch, -pose.roll].entries()) {
+      const wanted = Math.max(-limits[i], Math.min(limits[i], target));
+      speeds[i] += ((wanted - angles[i]) * HEAD_STIFFNESS ** 2 - speeds[i] * 2 * HEAD_STIFFNESS) * step;
+      angles[i] += speeds[i] * step;
+    }
+    const roll = angles[2];
+    // Turning and nodding move the face across the skull; the outline of the head stays.
+    const yaw = HEAD_RADIUS * Math.sin(angles[0]);
+    const pitch = HEAD_RADIUS * Math.sin(angles[1]);
     const breath = 0.5 + pose.breath / 0.024;
-    const bodyRoll = -pose.bodyRoll * 1.2;
-    const shift = pose.x * 420 + pose.bodyYaw * 120;
-    const lean = 1 + pose.z * 0.5;
+    const bodyRoll = -pose.bodyRoll * 0.6;
+    const shift = pose.x * 250;
 
     // The hair tips follow the head with a spring, so they swing behind its movement.
-    const target = roll * 57.3 + yaw * 0.25;
-    this.hairSpeed += ((target - this.hair) * 90 - this.hairSpeed * 9) * Math.min(delta, 0.05);
-    this.hair += this.hairSpeed * Math.min(delta, 0.05);
-    const swing = Math.max(-4, Math.min(4, (this.hair - target) * 1.8));
+    const target = roll * 57.3 + angles[0] * 12;
+    this.hairSpeed += ((target - this.hair) * 90 - this.hairSpeed * 9) * step;
+    this.hair += this.hairSpeed * step;
+    const swing = Math.max(-3, Math.min(3, (this.hair - target) * 1.8));
 
+    const jawDrop = 2 * this.meta.mouth.halfWidth * MAX_OPENING * this.mouth.jaw * 0.3;
     const cosHead = Math.cos(roll);
     const sinHead = Math.sin(roll);
     const cosBody = Math.cos(bodyRoll);
@@ -198,27 +319,32 @@ export class Avatar2DView {
       const y0 = rest[k + 1];
       let x = x0;
       let y = y0;
-      const head = 1 - smooth(212, 268, y0);
+      const head = 1 - smooth(NECK.chin, NECK.y, y0);
       if (head > 0) {
         const dx = x0 - NECK.x;
         const dy = y0 - NECK.y;
-        // Turning left or right moves the middle of the face further than its outline.
-        const distance = Math.hypot((x0 - FACE.x) / FACE.rx, (y0 - FACE.y) / FACE.ry);
-        const dome = distance < 1 ? 1 - distance * distance : 0;
-        x += head * (dx * cosHead - dy * sinHead - dx + yaw * (0.35 + 0.95 * dome));
-        y += head * (dx * sinHead + dy * cosHead - dy + pitch * (0.25 + 0.75 * dome));
+        const fy = y0 - FACE.y;
+        const distance = Math.hypot((x0 - FACE.x) / FACE.rx, fy / (fy < 0 ? FACE.up : FACE.down));
+        const dome = distance < 1 ? (1 - distance * distance) ** 2 : 0;
+        x += head * (dx * cosHead - dy * sinHead - dx) + yaw * dome;
+        y += head * (dx * sinHead + dy * cosHead - dy) + pitch * dome;
         const side = Math.abs(dx);
         x += swing * smooth(175, 245, y0) * smooth(40, 95, side) * (1 - smooth(120, 160, side));
+      }
+      // The chin goes down with the jaw.
+      if (jawDrop > 0 && y0 > CHIN.top) {
+        const distance = Math.hypot((x0 - CHIN.x) / CHIN.rx, (y0 - CHIN.y) / CHIN.ry);
+        if (distance < 1) y += jawDrop * (1 - distance * distance) * smooth(CHIN.top, CHIN.top + 12, y0);
       }
       // Breathing lifts the shoulders and widens the chest a little; the hem stays.
       const chest = smooth(640, 300, y0);
       y -= breath * 3.2 * chest;
       x += (x0 - centerX) * 0.006 * breath * chest * smooth(250, 330, y0) * (1 - smooth(330, 640, y0));
-      // The body sways around the feet, and leans in slightly while talking.
-      const bx = (x - centerX) * lean;
-      const by = (y - FEET_Y) * lean;
+      // The body sways a little around the feet.
+      const bx = x - centerX;
+      const by = y - FEET_Y;
       x = centerX + bx * cosBody - by * sinBody + shift * smooth(FEET_Y, 300, y0);
-      y = FEET_Y + bx * sinBody + by * cosBody + (lean - 1) * (FEET_Y - NECK.y);
+      y = FEET_Y + bx * sinBody + by * cosBody;
       positions[k] = ((x - view.x) / view.w) * 2 - 1;
       positions[k + 1] = 1 - ((y - view.y) / view.h) * 2;
     }
@@ -227,6 +353,7 @@ export class Avatar2DView {
   render(pose, delta) {
     if (!this.ready || this.width === 0) return;
     const gl = this.gl;
+    this.moveMouth(pose, delta);
     if (this.paintFace(pose)) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.face);
     this.deform(pose, delta);
     gl.viewport(0, 0, this.width, this.height);

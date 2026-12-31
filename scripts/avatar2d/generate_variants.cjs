@@ -1,5 +1,5 @@
 // Draws the expression variants of the base illustration with the Gemini image model.
-// Usage: node --env-file=.env scripts/avatar2d/generate_variants.cjs <folder with base.jpg> [blink,happy,a,i,u,e,o]
+// Usage: node --env-file=.env scripts/avatar2d/generate_variants.cjs <folder with base.jpg> [blink,happy]
 // The variants are written next to base.jpg; build_assets.py then cuts them into parts.
 const fs=require("fs");
 const S=process.argv[2];
@@ -9,11 +9,6 @@ const pre="Edit this anime character illustration. Keep the character, pose, hai
 const V={
  blink:"both eyes are gently closed (simple downward-curved closed eyelid lines with lashes), as in a normal blink. The mouth stays the same small closed smile.",
  happy:"both eyes are closed in a happy smiling shape (upward-arched closed eyes like ^ ^). The mouth stays the same small closed smile.",
- a:"her mouth is wide open as when saying the Japanese vowel 'a' (large open oval mouth showing a little tongue). Eyes stay exactly the same.",
- i:"her mouth is stretched wide horizontally and only slightly open as when saying the Japanese vowel 'i' (wide narrow mouth showing teeth). Eyes stay exactly the same.",
- u:"her mouth is small, round and pursed as when saying the Japanese vowel 'u' (tiny round opening). Eyes stay exactly the same.",
- e:"her mouth is half open and moderately wide as when saying the Japanese vowel 'e'. Eyes stay exactly the same.",
- o:"her mouth is open in a medium-sized tall round 'o' shape as when saying the Japanese vowel 'o'. Eyes stay exactly the same.",
 };
 (async()=>{await Promise.all((process.argv[3]||Object.keys(V).join(",")).split(",").map(async k=>{
  const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent",{method:"POST",headers:{"x-goog-api-key":key,"content-type":"application/json"},body:JSON.stringify({contents:[{parts:[base,{text:pre+V[k]}]}],generationConfig:{responseModalities:["IMAGE"],imageConfig:{aspectRatio:"3:4"}}})});

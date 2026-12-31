@@ -27,5 +27,5 @@ VRoid Studio 由来のモデル（`Fcl_MTH_Fun` などのモーフがある顔�
 デバッグ画面の「表示」で 2D を選ぶと、VRM の代わりにイラスト（`web/debug/avatar2d/`）を動かします。こちらは Git 管理下にあり、このフォルダのファイルは使いません。
 
 - `base.png`: 全身のイラスト（背景は透過）。
-- `blink.png`・`happy.png`: 目の差し替え（まばたき、笑顔）。`a.png`〜`o.png`: 口の差し替え（あ・い・う・え・お）。位置は `meta.json`。
+- `blink.png`・`happy.png`: 目の差し替え（まばたき、笑顔）。`nomouth.png`: 元絵の口を肌色で隠すパーツ。口そのものはページが 1 つの形として描き、上唇を固定したまま下あごが下がるように開く（位置は `meta.json` の `mouth`）。
 - 作り直すときは、元絵を `base.jpg` として置いたフォルダで `node --env-file=.env scripts/avatar2d/generate_variants.cjs <フォルダ>`、続けて `python3 scripts/avatar2d/build_assets.py <フォルダ> web/debug/avatar2d`（numpy と Pillow が必要）。

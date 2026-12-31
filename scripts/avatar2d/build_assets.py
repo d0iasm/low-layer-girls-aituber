@@ -24,58 +24,15 @@ def shift_of(v, box):
     return int(dx), int(dy)
 
 EYES = (372, 128, 520, 186)
-# The drawn mouths are large for this face, so they are scaled down around their centre.
-MOUTH_SCALE = 0.72
-MOUTH_CORE = (410, 180, 486, 224)
-MOUTH_CENTER = (447, 199)
-
-
-def shrink_mouth(v):
-    """Returns the variant with its open mouth redrawn smaller on plain skin."""
-    x0, y0, x1, y1 = MOUTH_CORE
-    core = v[y0:y1, x0:x1]
-    changed = np.abs(core - B[y0:y1, x0:x1]).max(2) > 40
-    # Keep only what is connected to the middle of the mouth: the chin line also differs between
-    # the drawings, and it must stay where it is.
-    keep = np.zeros_like(changed)
-    cy, cx = MOUTH_CENTER[1] - y0, MOUTH_CENTER[0] - x0
-    todo = [(y, x) for y in range(cy - 7, cy + 8) for x in range(cx - 12, cx + 13) if changed[y, x]]
-    for y, x in todo:
-        keep[y, x] = True
-    while todo:
-        y, x = todo.pop()
-        for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
-            if 0 <= ny < keep.shape[0] and 0 <= nx < keep.shape[1] and changed[ny, nx] and not keep[ny, nx]:
-                keep[ny, nx] = True
-                todo.append((ny, nx))
-    changed = keep
-    if not changed.any():
-        return v
-    grow = lambda m, n: np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(n))) > 0
-    soft = lambda m, r: np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(r))).astype(np.float32)[..., None] / 255
-    # skin colour: what surrounds the mouth, lines excluded
-    around = core[~grow(changed, 9)]
-    skin = np.median(around[around.min(1) > 170], 0)
-    ys, xs = np.nonzero(changed)
-    bx0, bx1, by0, by1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
-    cut = np.dstack([core, soft(grow(changed, 5), 1.2)[..., 0] * 255])[by0:by1, bx0:bx1]
-    small = Image.fromarray(cut.astype(np.uint8)).resize(
-        (max(1, round((bx1 - bx0) * MOUTH_SCALE)), max(1, round((by1 - by0) * MOUTH_SCALE))), Image.LANCZOS)
-    wipe = soft(grow(changed, 9), 2.0)
-    plain = core * (1 - wipe) + skin * wipe
-    canvas = Image.fromarray(np.dstack([plain, np.full(plain.shape[:2], 255)]).astype(np.uint8))
-    canvas.alpha_composite(small, (round((bx0 + bx1 - small.width) / 2), round((by0 + by1 - small.height) / 2)))
-    out = v.copy()
-    out[y0:y1, x0:x1] = np.asarray(canvas)[..., :3]
-    return out
-MOUTH = (392, 176, 504, 240)
+# The closed mouth of the base illustration. The page draws the mouth itself, as one shape that
+# opens from this line, so the line is covered with skin and its place is recorded.
+MOUTH = {'x': 448.5, 'y': 195.0, 'halfWidth': 14.5, 'sag': 3.4}
+MOUTH_BOX = (424, 186, 474, 208)
 meta = {'width': W, 'height': H, 'parts': {}}
-for name, region in (('blink', EYES), ('happy', EYES), ('a', MOUTH), ('i', MOUTH), ('u', MOUTH), ('e', MOUTH), ('o', MOUTH)):
+for name, region in (('blink', EYES), ('happy', EYES)):
     v = np.asarray(Image.open(f'{src}/{name}.jpg').convert('RGB').resize((W, H))).astype(np.float32)
     dx, dy = shift_of(v, (330, 90, 586, 346))
     v = np.roll(v, (dy, dx), (0, 1))
-    if region is MOUTH:
-        v = shrink_mouth(v)
     x0, y0, x1, y1 = region
     diff = np.abs(v - B).max(2)[y0:y1, x0:x1]
     m = Image.fromarray(((diff > 26) * 255).astype(np.uint8))
@@ -90,6 +47,17 @@ for name, region in (('blink', EYES), ('happy', EYES), ('a', MOUTH), ('i', MOUTH
     Image.fromarray(rgba).save(f'{out}/{name}.png')
     meta['parts'][name] = {'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0}
     print(name, 'shift', dx, dy, 'coverage', round(float(a.mean()), 3))
+
+# skin over the closed mouth line
+x0, y0, x1, y1 = MOUTH_BOX
+box = B[y0:y1, x0:x1]
+skin = np.median(box.reshape(-1, 3), 0)
+line = Image.fromarray(((np.abs(box - skin).max(2) > 18) * 255).astype(np.uint8))
+cover = np.asarray(line.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(1.5))).astype(np.float32)
+cover = np.clip(cover * 1.8, 0, 255)
+Image.fromarray(np.dstack([np.broadcast_to(skin, box.shape), cover]).astype(np.uint8)).save(f'{out}/nomouth.png')
+meta['parts']['nomouth'] = {'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0}
+meta['mouth'] = MOUTH
 
 # background removal: flood fill from the border over near-background colours
 bg = np.median(np.concatenate([B[:8].reshape(-1, 3), B[:, :8].reshape(-1, 3)]), 0)
