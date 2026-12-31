@@ -1,5 +1,5 @@
 import type { AvatarPose } from "./avatarPose.js";
-import type { AsmStream } from "./asmStream.js";
+import type { AsmStream, CodeStreamEvent, StageState } from "./asmStream.js";
 import type { SpeechObserver } from "./speaker.js";
 import { closedMouth, createSpeechTrack, type MouthShape } from "./speechShape.js";
 
@@ -22,17 +22,17 @@ export type AvatarEvent =
   | { type: "caption"; chars: number }
   /** The avatar takes a pose (see avatarPose.ts). */
   | { type: "pose"; pose: AvatarPose }
-  /** A line of assembly code comes out of the mouth. */
-  | { type: "asm"; line: string }
-  /** Which stage effects are switched on. */
-  | { type: "effects"; asm: boolean };
+  /** A line of a program comes out of the mouth, or the program is whole. */
+  | CodeStreamEvent
+  /** Whether code comes out of the mouth, and in which language. */
+  | ({ type: "effects" } & StageState);
 
 export interface AvatarFeed {
   readonly speaking: boolean;
   /** The reply being spoken and how far it has got, for a viewer that joins in the middle. */
   readonly caption: { text: string; chars: number } | null;
   /** The last reported state of the stage effects, or null before any report. */
-  readonly effects: { asm: boolean } | null;
+  readonly effects: StageState | null;
   publish(event: AvatarEvent): void;
   subscribe(listener: (event: AvatarEvent) => void): () => void;
   hasSubscribers(): boolean;
@@ -43,9 +43,9 @@ export function createAvatarFeed(): AvatarFeed {
   const listeners = new Set<(event: AvatarEvent) => void>();
   let speaking = false;
   let caption: { text: string; chars: number } | null = null;
-  let effects: { asm: boolean } | null = null;
+  let effects: StageState | null = null;
   return {
-    get effects(): { asm: boolean } | null {
+    get effects(): StageState | null {
       return effects;
     },
     get speaking(): boolean {
@@ -61,7 +61,7 @@ export function createAvatarFeed(): AvatarFeed {
       } else if (event.type === "caption" && caption) {
         caption.chars = event.chars;
       } else if (event.type === "effects") {
-        effects = { asm: event.asm };
+        effects = { asm: event.asm, lang: event.lang };
       }
       for (const listener of [...listeners]) {
         try {
@@ -173,8 +173,8 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
     lastPosition = position;
     const shape = stalledTicks >= STALLED_TICKS ? closedMouth() : track.shapeAt(position);
     publishMouth(shape);
-    for (const line of options.asm?.advance(shape.open, tickMs) ?? []) {
-      feed.publish({ type: "asm", line });
+    for (const event of options.asm?.advance(shape.open, tickMs) ?? []) {
+      feed.publish(event);
     }
   };
 

@@ -11,3 +11,4 @@ share/*
 !share/README.md
 avatar/*
 !avatar/README.md
+.state/
