@@ -86,6 +86,10 @@ const CUFF_BAND = 30;
 const ELBOW_FOLD = [-4, 28];
 // how far from the joint a sleeve that is bent far begins to narrow to the width of the joint
 const ELBOW_TAPER = 44;
+// the half width of a sleeve that is bent far at the joint, against its half width as drawn
+const ELBOW_WIDTH = 0.86;
+// how far toward the joint the edge on the inside of the bend runs (1 = all the way)
+const CROOK_DEPTH = 0.85;
 // how much of the cloth above the joint of the shoulder is drawn in when the held-out arm hangs
 const SHOULDER_DRAW = 0.55;
 // A small gesture takes about a third of a second to form, like the head.
@@ -269,7 +273,7 @@ export class Avatar2DView {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.images[name]);
       this.positions[name] = positions;
       this.layers[name] = {
-        rest, positions, texture, count: indices.length,
+        rest, positions, texture, count: indices.length, indices,
         uvBuffer: buffer(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW),
         positionBuffer: buffer(gl.ARRAY_BUFFER, positions, gl.DYNAMIC_DRAW),
         indexBuffer: buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW),
@@ -347,6 +351,14 @@ export class Avatar2DView {
       layer.fold = [ELBOW_FOLD[0], Math.max(ELBOW_FOLD[1], layer.joint.half * 1.25)];
       layer.outline.weights = weigh(edge, layer.fold);
       layer.weights = weigh(layer.rest, layer.fold);
+      // The cells of the mesh are drawn in order from the shoulder to the hand, so that a forearm
+      // or a hand that lies over the upper arm is seen in front of it.
+      const cells = [];
+      for (let at = 0; at < layer.indices.length; at += 6) cells.push(layer.indices.slice(at, at + 6));
+      const far = (cell) => layer.weights.shoulderAlong[cell[0]] + layer.weights.elbowAlong[cell[0]];
+      cells.sort((a, b) => far(a) - far(b));
+      this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, layer.indexBuffer);
+      this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(cells.flat()), this.gl.STATIC_DRAW);
       // How far from the elbow the hand comes out of the cuff: the first place along the forearm
       // where more of what is drawn is skin than cloth.
       const skinAt = new Float32Array(400);
@@ -979,6 +991,11 @@ export class Avatar2DView {
         // the direction in which a point is moved to bring it nearer the middle of the sleeve
         acrossAxis: [sign * part.bendAxis[1], -part.bendAxis[0]],
         elbowTurn: sign * (arm.angles[1] - arm.angles[0] - (part.fore - part.upper)),
+        // which side of the sleeve is on the inside of the bend (the sign of across the arm there)
+        crook: Math.sign(arm.angles[1] - arm.angles[0] - (part.fore - part.upper)),
+        // (only an elbow bent past a right angle has the crease: before that, the sleeves of the
+        // upper arm and the forearm meet in the crook and nothing is carried across)
+        crease: smooth(1.3, 2.3, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper))),
         gather: smooth(0.3, 1.6, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper))),
         // the turn of the elbow that makes the arm straight
         straightTurn: -sign * (part.fore - part.upper),
@@ -1040,12 +1057,22 @@ export class Avatar2DView {
           // across so that it is, and goes round the joint as far out on one side as on the other)
           const { middle, half } = set.joint;
           const across = weights.elbowAcross[index] - middle;
-          const wide = Math.max(0, Math.abs(across) - half);
+          const wide = Math.max(0, Math.abs(across) - half * ELBOW_WIDTH);
           const less = (middle + Math.sign(across) * wide) * set.gather * smooth(-ELBOW_TAPER, 0, from) * (1 - smooth(set.fold[1] * 0.4, set.fold[1] + 16, from));
           x += set.acrossAxis[0] * less;
           y += set.acrossAxis[1] * less;
         }
         if (from > set.fold[0] && from < set.fold[1]) {
+          // On the inside of the bend the cloth is pressed into the joint: the edge of the sleeve
+          // there runs in toward the joint and out again, which is the crease in the crook of the
+          // arm. (Left at its width, that edge would be carried round the joint and be seen as a
+          // line bent across the sleeve.)
+          const inside = (weights.elbowAcross[index] - set.joint.middle) * set.crook;
+          if (inside > 0) {
+            const less = Math.min(inside, set.joint.half) * set.crook * CROOK_DEPTH * 4 * past * (1 - past) * set.crease;
+            x += set.acrossAxis[0] * less;
+            y += set.acrossAxis[1] * less;
+          }
           const part = from / (from < 0 ? set.fold[0] : set.fold[1]);
           const less = from * (1 - part * part) * set.gather;
           x -= set.bendAxis[0] * less;
