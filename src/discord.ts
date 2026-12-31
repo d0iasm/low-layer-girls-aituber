@@ -55,6 +55,11 @@ import {
   type VoiceSpeaker,
 } from "./speaker.js";
 import { createCatchphraseLimiter } from "./catchphrase.js";
+import {
+  createConversationMemory,
+  createGeminiMemoryConsolidator,
+  type ConversationMemory,
+} from "./memory.js";
 import { createGeminiTranscriber } from "./transcriber.js";
 import { createVoiceFloorDetector } from "./voiceFloor.js";
 import { ignoreUnreadablePackets } from "./voiceReceiver.js";
@@ -374,6 +379,30 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
   const systemPrompt = loadSystemPrompt(config.characterPromptPath, config.replyPromptPath);
   // One limiter for the process, so leaving and joining the voice channel does not reset it.
   const catchphrase = createCatchphraseLimiter();
+  // One memory for the process: it outlives the voice sessions, and the restarts through its files.
+  let memory: ConversationMemory | undefined;
+  if (config.memoryMaxChars > 0) {
+    const created = createConversationMemory({
+      dir: config.memoryDir,
+      consolidator: createGeminiMemoryConsolidator({
+        apiKey: config.geminiApiKey,
+        model: config.geminiMemoryModel,
+      }),
+      maxChars: config.memoryMaxChars,
+      idleMs: config.memoryIdleSeconds * 1000,
+      redact: (text) => redactConfigValues(text, config),
+      log: (message) => log("MEMORY", message),
+    });
+    try {
+      await created.load();
+      memory = created;
+      log("MEMORY", `long-term memory in ${config.memoryDir}/ (${created.promptText()?.length ?? 0}/${config.memoryMaxChars} chars)`);
+    } catch (error) {
+      // The bot talks without a memory rather than not at all.
+      const message = error instanceof Error ? error.message : String(error);
+      log("WARN", `long-term memory disabled: ${message}`);
+    }
+  }
   const transcriber = createGeminiTranscriber({
     apiKey: config.geminiApiKey,
     model: config.geminiModel,
@@ -775,6 +804,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       return true;
     }
     activeSession = null;
+    memory?.setPresence(false);
     session.abortController.abort();
     session.responder.stop();
     session.stopFloor();
@@ -947,6 +977,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       },
       getFileShareStatus,
       getCatchphraseStatus: () => catchphrase.describe(),
+      ...(memory ? { memory } : {}),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {
@@ -1093,6 +1124,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       void bargeInConfirmer.handleSustainedVoice();
     };
 
+    memory?.setPresence(true);
     activeSession = {
       guildId: guild.id,
       channelId: channel.id,
@@ -1409,6 +1441,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
           : Promise.resolve(),
       ]);
       chatLogger.stop();
+      await memory?.stop();
       await client.destroy();
     },
   };
