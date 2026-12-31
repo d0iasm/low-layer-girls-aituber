@@ -321,7 +321,7 @@ test("the page switches the effect through the bot, and other sites cannot", asy
         (response) => {
           response.on("data", (chunk: Buffer) => {
             text += chunk.toString();
-            if (text.includes("event: codeState") && text.endsWith("\n\n")) {
+            if (text.includes("event: codeState") && text.includes("event: version") && text.endsWith("\n\n")) {
               req.destroy();
               resolve(text);
             }
@@ -332,6 +332,8 @@ test("the page switches the effect through the bot, and other sites cannot", asy
       req.end();
     });
     assert.match(hello, /event: effects\ndata: {"asm":false,"lang":"asm"}\n\n/);
+    // And which version of the page is served, so that an old page reloads itself.
+    assert.match(hello, /event: version\ndata: {"v":"\d+-\d+"}\n\n/);
     assert.match(hello, /event: codeState\ndata: {"program":{"id":"a1","language":"asm","title":"題 a1","total":4},"lines":\["_start:"\]}\n\n/);
   } finally {
     await server.close();

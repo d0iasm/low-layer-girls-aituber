@@ -698,8 +698,17 @@ const bubble = createSpeechBubble({
   textElement: document.getElementById("avatar-bubble-text"),
   toggle: document.getElementById("avatar-bubble-toggle"),
 });
+// The version of the page's files that this page was loaded with, as the bot first reports it.
+let loadedVersion = null;
 function connect() {
   const source = new EventSource("api/avatar/stream");
+  // After the bot restarts or the page's files change, this page's scripts are old and may not
+  // know the events the bot now sends (nothing would be shown). Load the new ones.
+  source.addEventListener("version", (event) => {
+    const { v } = JSON.parse(event.data);
+    if (loadedVersion === null) loadedVersion = v;
+    else if (v !== loadedVersion) location.reload();
+  });
   source.addEventListener("speech", (event) => {
     if (testing) return;
     const { speaking, text } = JSON.parse(event.data);
