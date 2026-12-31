@@ -42,7 +42,7 @@ npm run setup
 入力した秘密情報は画面に表示されず、Discord と Gemini の API で有効性を確認してから `.env`（権限 `0600`、Git 管理外）に保存されます。Application ID と Server ID は自動で設定されます。再実行すると、保存済みの値を残したまま一部だけ変更できます。手動で設定する場合は `.env.example` を `.env` にコピーして編集してください。
 
 - 必須: `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`GEMINI_API_KEY`（いずれもログ出力時は自動でマスクされます）
-- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Kore`）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`
+- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Leda`）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`
 
 ## 起動と確認
 
