@@ -1,0 +1,94 @@
+<!doctype html>
+<!-- A sample avatar of avatar/samples/ alone, for compare.mjs: it takes the arms of the 2D avatar and gives each picture back. -->
+<body style="margin:0"><canvas id="c"></canvas>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/","@pixiv/three-vrm":"/vendor/three-vrm/three-vrm.module.min.js"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+
+const query = new URLSearchParams(location.search);
+const width = Number(query.get("w") ?? 460);
+const height = Number(query.get("h") ?? 560);
+const canvas = document.getElementById("c");
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(width, height, false);
+renderer.setClearColor(0, 0);
+const scene = new THREE.Scene();
+scene.add(new THREE.DirectionalLight(0xffffff, Math.PI).translateZ(1).translateY(0.3));
+scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+const loader = new GLTFLoader();
+loader.register((parser) => new VRMLoaderPlugin(parser));
+const vrm = (await loader.loadAsync(`/samples/${query.get("m")}.vrm`)).userData.vrm;
+VRMUtils.rotateVRM0(vrm);
+scene.add(vrm.scene);
+vrm.scene.traverse((object) => { object.frustumCulled = false; });
+vrm.scene.updateMatrixWorld(true);
+const bone = (name) => vrm.humanoid.getNormalizedBoneNode(name);
+const place = (name) => bone(name).getWorldPosition(new THREE.Vector3());
+
+// The view is given in the units of the 2D avatar's meta.json. The two figures are made the
+// same size by the distance between their shoulder joints (`span`, in those units).
+const shoulders = place("rightUpperArm").y;
+const unit = Math.abs(place("leftUpperArm").x - place("rightUpperArm").x) / Number(query.get("span") ?? 160);
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 20);
+camera.position.set(0, 0, 5);
+window.setView = (middle, top, wide) => {
+  const high = (wide * height) / width;
+  camera.left = (middle - wide / 2) * unit;
+  camera.right = (middle + wide / 2) * unit;
+  camera.top = shoulders - top * unit;
+  camera.bottom = shoulders - (top + high) * unit;
+  camera.updateProjectionMatrix();
+};
+window.setView(0, -238, 460);
+
+// Each bone is pointed in a direction in space, from how it lies in the T-pose.
+const rest = {};
+for (const side of ["left", "right"]) {
+  for (const [name, child] of [["Shoulder", "UpperArm"], ["UpperArm", "LowerArm"], ["LowerArm", "Hand"]]) rest[side + name] = bone(side + child).position.clone().normalize();
+}
+const aim = (name, direction) => {
+  const node = bone(name);
+  node.parent.updateWorldMatrix(true, false);
+  const local = direction.clone().applyQuaternion(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();
+  node.quaternion.setFromUnitVectors(rest[name], local);
+  node.updateWorldMatrix(false, false);
+};
+// How much of the lift of the arm above a third of the way to level the collarbone takes.
+const GIRDLE = 0.22;
+// The five numbers of an arm, as avatar2d.js has them: the headings of the upper arm and the
+// forearm from straight down toward the outside, the turn of the hand (not used here), and how
+// much of the forearm and of the upper arm is seen from the front.
+window.setArms = (right, left) => {
+  for (const [side, numbers, sign] of [["right", right, -1], ["left", left, 1]]) {
+    const [upper, fore, , foreSeen, upperSeen = 1] = numbers;
+    const lift = Math.max(0, upper - 0.5) * GIRDLE;
+    aim(`${side}Shoulder`, new THREE.Vector3(sign * Math.cos(lift), Math.sin(lift), 0));
+    const u = Math.min(1, Math.max(0.05, upperSeen));
+    aim(`${side}UpperArm`, new THREE.Vector3(sign * Math.sin(upper) * u, -Math.cos(upper) * u, Math.sqrt(1 - u * u)));
+    const f = Math.min(1, Math.max(0.05, foreSeen));
+    aim(`${side}LowerArm`, new THREE.Vector3(sign * Math.sin(fore) * f, -Math.cos(fore) * f, Math.sqrt(1 - f * f)));
+  }
+};
+// lets time pass, for the springs in the hair and the clothes
+window.settle = (steps = 60, seconds = 1 / 60) => { for (let i = 0; i < steps; i++) vrm.update(seconds); };
+window.shot = () => { renderer.render(scene, camera); return canvas.toDataURL("image/png"); };
+
+// The elbow and the fingertips of each arm: out from the shoulder joint and down, in parts of
+// the length of the arm (the fingers are taken a quarter longer than the last joint is far).
+const tipOf = (side) => (bone(`${side}MiddleDistal`) ? `${side}MiddleDistal` : `${side}Hand`);
+const lengths = {};
+for (const side of ["right", "left"]) {
+  lengths[side] = place(`${side}UpperArm`).distanceTo(place(`${side}LowerArm`)) + place(`${side}LowerArm`).distanceTo(place(`${side}Hand`)) + place(`${side}Hand`).distanceTo(place(tipOf(side))) * 1.25;
+}
+window.marks = () => ["right", "left"].map((side, i) => {
+  const sign = i === 0 ? -1 : 1;
+  const from = place(`${side}UpperArm`);
+  const seen = (name) => { const at = place(name); return [(sign * (at.x - from.x)) / lengths[side], -(at.y - from.y) / lengths[side]]; };
+  const hand = seen(`${side}Hand`);
+  const far = seen(tipOf(side));
+  return { elbow: seen(`${side}LowerArm`), tip: [hand[0] + (far[0] - hand[0]) * 1.25, hand[1] + (far[1] - hand[1]) * 1.25] };
+});
+window.ready = true;
+</script>

@@ -19,13 +19,15 @@ const PARTS = ["legs", "body", "armrd", "armld", "armr", "arml", "face", "hair",
 // from back to front
 const LAYERS = ["legs", "body", "armrd", "armld", "armr", "arml", "face", "hair"];
 // The size of a cell of the mesh of each part, in the units of meta.json.
-const CELL = { legs: 16, body: 7, armrd: 4, armld: 4, armr: 5, arml: 5, face: 4, hair: 4 };
+const CELL = { legs: 16, body: 7, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4, hair: 4 };
 // An arm has two drawings: `down`, as it hangs when the figure stands at ease, and `out`, held
-// out to the side. Both are turned to the same joints, so they lie on each other, and the one
-// nearer to where the arm is now is shown; between these headings of the upper arm one changes
-// into the other.
+// out to the side. Both are turned to the same joints, so they lie on each other. The hanging one
+// is shown while the arm hangs, and the held-out one once the upper arm is raised or the elbow
+// bends; between these headings of the upper arm one changes into the other.
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
 const ARM_CHANGE = [0.62, 1.08];
+// and between these bends of the elbow, measured from how the arm hangs
+const BEND_CHANGE = [0.25, 0.9];
 // Where the edges of the arm are measured while it changes: steps along the arm, in the units of
 // meta.json, from behind the shoulder to past the fingers.
 const EDGE_FROM = -80;
@@ -66,10 +68,26 @@ const NECK_SHARE = 0.4;
 const HEAD_STIFFNESS = 9;
 // Which way a bone points, as the angle from straight down toward the outside of the body.
 const heading = (a, b) => Math.atan2(a[0] - b[0], b[1] - a[1]);
-// The four numbers of an arm are the headings of the upper arm and the forearm, the turn of the
-// hand on the wrist, and the length of the forearm as it is seen (less than 1 when it points
-// toward the viewer). An arm at rest is the arm of the standing drawing, as it is drawn.
-const ARM_REST = [0.28, 0, 0, 1];
+// The five numbers of an arm are the headings of the upper arm and the forearm, the turn of the
+// hand on the wrist, and how much of the length of the forearm and of the upper arm is seen (less
+// than 1 when the bone points toward the viewer: the cosine of how far it leans forward). They
+// give the two bones of the arm their directions in space, so the same numbers pose a rigged 3D
+// figure (see scripts/avatar2d/compare/, where the sample avatars of avatar/samples/ are given the
+// same poses and compared). An arm at rest is the arm of the standing drawing, as it is drawn.
+const ARM_REST = [0.28, 0, 0, 1, 1];
+// How far before the place where the hand leaves the sleeve the cuff begins, in the units of
+// meta.json. From there on the sleeve and the hand keep their length when the forearm is seen
+// shorter: the band of a cuff is a ring, and a ring is as wide from the front as from the side.
+const CUFF_BAND = 30;
+// The sleeve folds at the elbow from this far before the joint to this far past it. The upper arm
+// keeps its shape down to the joint, and the fold is in the sleeve of the forearm: when the elbow
+// bends far, the forearm lies over the upper arm with its own outline, and its sleeve goes round
+// the joint.
+const ELBOW_FOLD = [-4, 28];
+// how far from the joint a sleeve that is bent far begins to narrow to the width of the joint
+const ELBOW_TAPER = 44;
+// how much of the cloth above the joint of the shoulder is drawn in when the held-out arm hangs
+const SHOULDER_DRAW = 0.55;
 // A small gesture takes about a third of a second to form, like the head.
 const ARM_STIFFNESS = 7;
 // Raising a hand takes most of a second, so a large move goes on a softer spring; the forearm and
@@ -81,6 +99,10 @@ const ARM_POSES = {
   // waving: the forearm swings on the elbow, and the hand a little more on the wrist
   wave: { upper: 1.85, fore: 2.9, swing: 0.3, rate: 2.6, seconds: 4.5 },
 };
+// On the sample avatars, a hand that gestures is in front of the body or beside the shoulder: the
+// upper arm leaves the side a little and leans forward, the elbow bends about a right angle, and
+// the forearm comes up toward the viewer. A forearm that points out to the side from a hanging
+// upper arm is not a gesture anyone makes.
 // Which arms a pose moves; the first arm is the avatar's own right, on the left of the picture.
 const POSES = {
   RIGHT_UP: ["up", null], LEFT_UP: [null, "up"], BOTH_UP: ["up", "up"],
@@ -91,17 +113,17 @@ const POSES = {
 // four numbers of an arm at the height of the gesture and how long it is held, in seconds; a
 // forearm that comes toward the viewer is drawn shorter. `beat` marks a word with a small bounce.
 const ARM_GESTURES = {
-  // the forearm comes up in front, the hand open to the side
-  beat: { arm: [0.31, 1.05, 0.1, 0.62], hold: 0.9, bounce: 0.1 },
-  // both hands apart: this much, all of it
-  open: { arm: [0.33, 1.2, 0.2, 0.6], hold: 1.3, both: true },
+  // the hand comes up in front of the chest
+  beat: { arm: [0.3, -2.6, 0, 0.7, 0.93], hold: 0.9, bounce: 0.1 },
+  // both hands apart in front, the forearms out and toward the viewer: this much, all of it
+  open: { arm: [0.32, 1.86, 0.1, 0.6, 0.95], hold: 1.3, both: true },
   // a hand held up beside the shoulder: one, first, look
-  count: { arm: [0.28, 2.75, 0, 0.74], hold: 1.2, bounce: 0.06 },
+  count: { arm: [0.45, 2.98, 0, 0.91, 0.95], hold: 1.2, bounce: 0.06 },
   // a hand on the chest: I, me
-  chest: { arm: [0.3, -2.2, -0.2, 0.55], hold: 1.2 },
+  chest: { arm: [0.5, -2.11, -0.1, 0.87, 0.9], hold: 1.2 },
   // a small wave beside the shoulder
   // (the hand goes up whatever the size, which only changes the swing)
-  wave: { arm: [0.26, 3.0, 0, 0.66], hold: 1.5, swing: 0.24, rate: 2.9, whole: true },
+  wave: { arm: [0.5, 3.0, 0, 0.94, 0.95], hold: 1.5, swing: 0.24, rate: 2.9, whole: true },
 };
 // Gestures of the head, as the most it turns (radians) and how long the gesture lasts.
 const HEAD_GESTURES = {
@@ -138,10 +160,10 @@ export class Avatar2DView {
     this.height = 0;
     // yaw, pitch and roll of the head, each with its speed
     this.head = { angles: [0, 0, 0], speeds: [0, 0, 0] };
-    // Each arm: its four numbers (see ARM_REST) with their speeds, the pose being held and the
+    // Each arm: its five numbers (see ARM_REST) with their speeds, the pose being held and the
     // gesture being made.
     this.arms = [0, 1].map(() => ({
-      phase: Math.random() * 6.28, angles: [...ARM_REST], speeds: [0, 0, 0, 0],
+      phase: Math.random() * 6.28, angles: [...ARM_REST], speeds: [0, 0, 0, 0, 0],
       pose: null, poseUntil: 0, poseSince: 0, gesture: null,
     }));
     this.headGesture = null;
@@ -281,9 +303,10 @@ export class Avatar2DView {
       const fore = skin.foreAxis;
       // across the elbow, the fold runs along the line that halves the angle of the joint
       const bend = unit([0, 0], [upper[0] + fore[0], upper[1] + fore[1]]);
-      const weigh = (rest) => {
+      skin.bendAxis = bend;
+      const weigh = (rest, fold = ELBOW_FOLD) => {
         const count = rest.length / 2;
-        const weights = { shoulderAlong: new Float32Array(count), shoulder: new Float32Array(count), elbow: new Float32Array(count), wrist: new Float32Array(count) };
+        const weights = { shoulderAlong: new Float32Array(count), shoulderAcross: new Float32Array(count), shoulder: new Float32Array(count), elbow: new Float32Array(count), elbowAlong: new Float32Array(count), elbowAcross: new Float32Array(count), wrist: new Float32Array(count) };
         for (let k = 0; k < count; k++) {
           const x = side === 1 ? 2 * center - rest[2 * k] : rest[2 * k];
           const y = rest[2 * k + 1];
@@ -292,19 +315,38 @@ export class Avatar2DView {
           // over a stretch below it: on the inside of the turn the cloth is pressed together, on
           // the outside it is drawn out, as a sleeve does.
           weights.shoulderAlong[k] = along;
+          // (how far below the line of the upper arm, or above it when negative)
+          weights.shoulderAcross[k] = (x - skin.shoulder[0]) * upper[1] - (y - skin.shoulder[1]) * upper[0];
           weights.shoulder[k] = kind === "down" ? smooth(-30, 40, along) : smooth(-16, 34, along);
           // The sleeve folds over a short stretch at the elbow, and the hand turns where it leaves
           // the cuff; the stretches between the joints keep their shape.
-          weights.elbow[k] = smooth(-20, 20, (x - skin.elbow[0]) * bend[0] + (y - skin.elbow[1]) * bend[1]);
+          weights.elbowAlong[k] = (x - skin.elbow[0]) * bend[0] + (y - skin.elbow[1]) * bend[1];
+          weights.elbowAcross[k] = -(x - skin.elbow[0]) * bend[1] + (y - skin.elbow[1]) * bend[0];
+          // (the turn is shared out evenly along the fold, so the cloth goes round the joint in
+          // even steps)
+          const through = Math.min(1, Math.max(0, (weights.elbowAlong[k] - fold[0]) / (fold[1] - fold[0])));
+          weights.elbow[k] = through + (through * through * (3 - 2 * through) - through) * 0.35;
           weights.wrist[k] = smooth(-14, 6, (x - skin.wrist[0]) * fore[0] + (y - skin.wrist[1]) * fore[1]);
         }
         return weights;
       };
-      layer.weights = weigh(layer.rest);
       // The outline of the drawing, a point for each unit of meta.json along it. While one drawing
       // of the arm changes into the other, these say where the edge of each is (see deform).
       const { edge, pixels } = this.trace(name);
       layer.outline = { rest: edge, weights: weigh(edge) };
+      // where the two edges of the sleeve are at the joint of the elbow, across the arm
+      let low = Infinity;
+      let high = -Infinity;
+      for (let k = 0; k < edge.length / 2; k++) {
+        if (Math.abs(layer.outline.weights.elbowAlong[k]) > 6) continue;
+        low = Math.min(low, layer.outline.weights.elbowAcross[k]);
+        high = Math.max(high, layer.outline.weights.elbowAcross[k]);
+      }
+      layer.joint = low < high ? { middle: (low + high) / 2, half: (high - low) / 2 } : { middle: 0, half: skin.width / 2 };
+      // a wider sleeve folds over a longer stretch
+      layer.fold = [ELBOW_FOLD[0], Math.max(ELBOW_FOLD[1], layer.joint.half * 1.25)];
+      layer.outline.weights = weigh(edge, layer.fold);
+      layer.weights = weigh(layer.rest, layer.fold);
       // How far from the elbow the hand comes out of the cuff: the first place along the forearm
       // where more of what is drawn is skin than cloth.
       const skinAt = new Float32Array(400);
@@ -317,6 +359,12 @@ export class Avatar2DView {
       let cuff = Math.round(skin.wristLength * 0.6);
       while (cuff < 399 && skinAt[cuff] <= clothAt[cuff]) cuff++;
       layer.cuff = cuff;
+      // where the cuff begins, from the elbow
+      layer.sleeve = Math.max(10, cuff - CUFF_BAND);
+      if (side === 0) {
+        skin.sleeve = layer.sleeve;
+        skin.cuff = cuff;
+      }
     }
   }
 
@@ -435,7 +483,7 @@ export class Avatar2DView {
       if (arm.pose) {
         const shape = ARM_POSES[arm.pose];
         const swing = shape.swing ? shape.swing * Math.sin((this.clock - arm.poseSince) * shape.rate * 2.2) : 0;
-        targets = [shape.upper, shape.fore + swing, swing * 0.5, 1];
+        targets = [shape.upper, shape.fore + swing, swing * 0.5, 1, 1];
       } else if (arm.gesture) {
         const { shape, size, since } = arm.gesture;
         const t = this.clock - since;
@@ -451,7 +499,7 @@ export class Avatar2DView {
       } else {
         // A hanging arm is not quite still.
         const idle = 0.008 * Math.sin(this.clock * 0.8 + arm.phase);
-        targets = [ARM_REST[0] + idle, ARM_REST[1] + idle * 1.6, 0, 1];
+        targets = [ARM_REST[0] + idle, ARM_REST[1] + idle * 1.6, 0, 1, 1];
         // coming down from a raised hand is slower than letting a gesture go
         if (arm.angles[0] < 0.7) stiffness = ARM_STIFFNESS * 0.8;
       }
@@ -462,10 +510,10 @@ export class Avatar2DView {
       const large = Math.abs(targets[0] - arm.angles[0]) > 0.3;
       // (how short the forearm is seen changes first, so a hand that comes up in front does not
       // swing out to the side at full length on its way)
-      const follow = large ? (rising ? [1, 1.45, 1, 2.2] : [1, 0.62, 0.8, 2.2]) : [1, 0.9, 0.8, 2.2];
+      const follow = large ? (rising ? [1, 1.45, 1, 2.2, 1] : [1, 0.62, 0.8, 2.2, 1]) : [1, 0.9, 0.8, 2.2, 1];
       // and on the way back the forearm comes down before it is seen at full length again
       if (targets[3] > arm.angles[3]) follow[3] = 0.5;
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 5; i++) {
         const k = stiffness * follow[i];
         arm.speeds[i] += ((targets[i] - arm.angles[i]) * k ** 2 - arm.speeds[i] * 2 * k) * step;
         arm.angles[i] += arm.speeds[i] * step;
@@ -481,16 +529,38 @@ export class Avatar2DView {
     this.canvas.height = height;
   }
 
+  /**
+   * How far from the elbow a place on the forearm is seen when `short` of the forearm is seen.
+   * `reach` is how far it is along the forearm. The stretch from the elbow to where the cuff
+   * begins (`sleeve`) is seen shorter; the band of the cuff keeps its length; the hand, from
+   * `cuff` on, points the way the forearm does, but its fingers are seldom straight along it, so
+   * it is seen shorter by half as much.
+   */
+  seenLength(reach, sleeve, cuff, short) {
+    return reach - Math.min(Math.max(0, reach), sleeve) * (1 - short) - Math.max(0, reach - cuff) * (1 - Math.sqrt(short));
+  }
+
+  /** How much of the upper arm is seen (1 all of it, less as it leans toward the viewer). */
+  upperSeen(arm) {
+    return Math.min(1, Math.max(0.5, arm.angles[4] ?? 1));
+  }
+
+  /** How far out from the shoulder and how far down the fingertips of an arm are, for a forearm of which `short` is seen. */
+  tipFrom(arm, short) {
+    const { skin } = this;
+    const [upper, fore] = arm.angles;
+    const upperLength = skin.upperLength * this.upperSeen(arm);
+    const foreLength = this.seenLength(skin.foreLength, skin.sleeve, skin.cuff, short);
+    return [Math.sin(upper) * upperLength + Math.sin(fore) * foreLength, Math.cos(upper) * upperLength + Math.cos(fore) * foreLength];
+  }
+
   /** Where the tip of each hand is, in the units of meta.json, from the joints as they are now. */
   handTips() {
     const { skin } = this;
     const center = this.rig.center;
     return this.arms.map((arm, i) => {
       const sign = i === 0 ? -1 : 1;
-      const [upper, fore] = arm.angles;
-      const short = this.foreshortening(arm);
-      const out = Math.sin(upper) * skin.upperLength + Math.sin(fore) * skin.foreLength * short;
-      const down = Math.cos(upper) * skin.upperLength + Math.cos(fore) * skin.foreLength * short;
+      const [out, down] = this.tipFrom(arm, this.foreshortening(arm));
       return [center + sign * (center - skin.shoulder[0] + out), skin.shoulder[1] + down];
     });
   }
@@ -505,10 +575,20 @@ export class Avatar2DView {
     const { skin } = this;
     const [upper, fore, , short] = arm.angles;
     const wanted = Math.min(1, Math.max(0.4, short));
-    const sideways = Math.sin(fore) * skin.foreLength;
+    const sideways = Math.sin(fore);
     if (sideways <= 0) return wanted;
-    const room = this.reach(arm) - HAND_MARGIN - (this.rig.center - skin.shoulder[0]) - Math.sin(upper) * skin.upperLength;
-    return Math.min(wanted, Math.max(0.3, room / sideways));
+    // what is left of the view beyond the elbow, less the cuff and the hand, which stay as long
+    const room = this.reach(arm) - HAND_MARGIN - (this.rig.center - skin.shoulder[0]) - Math.sin(upper) * skin.upperLength * this.upperSeen(arm);
+    // (the least of the forearm that leaves the hand inside, found by halving)
+    if (this.seenLength(skin.foreLength, skin.sleeve, skin.cuff, wanted) * sideways <= room) return wanted;
+    let low = 0.3;
+    let high = wanted;
+    for (let pass = 0; pass < 8 && high > low; pass++) {
+      const middle = (low + high) / 2;
+      if (this.seenLength(skin.foreLength, skin.sleeve, skin.cuff, middle) * sideways <= room) low = middle;
+      else high = middle;
+    }
+    return low;
   }
 
   /**
@@ -518,9 +598,9 @@ export class Avatar2DView {
    */
   reach(arm) {
     const { skin } = this;
-    const [upper, fore, , short] = arm.angles;
+    const [upper, , , short] = arm.angles;
     const half = VIEW.width / 2;
-    const tip = this.rig.center - skin.shoulder[0] + Math.sin(upper) * skin.upperLength + Math.sin(fore) * skin.foreLength * Math.min(1, Math.max(0.4, short));
+    const tip = this.rig.center - skin.shoulder[0] + this.tipFrom(arm, Math.min(1, Math.max(0.4, short)))[0];
     return half + Math.max(0, tip + HAND_MARGIN - half) * smooth(0.34, 0.7, upper);
   }
 
@@ -851,7 +931,13 @@ export class Avatar2DView {
     // joints from how it is drawn to where the arm is now. Seen from the front, the arm on the
     // left of the picture leaves the body with a positive angle; the other arm is the mirror image.
     const mirror = ([x, y]) => [2 * centerX - x, y];
-    const change = this.arms.map((arm) => smooth(ARM_CHANGE[0], ARM_CHANGE[1], arm.angles[0]));
+    // The hanging drawing is the arm as it lies against the body: the side of its sleeve that is
+    // toward the body has no outline of its own. So an arm whose elbow bends away from how it
+    // hangs is shown by the held-out drawing as well, which has the whole sleeve.
+    const change = this.arms.map((arm) => Math.max(
+      smooth(ARM_CHANGE[0], ARM_CHANGE[1], arm.angles[0]),
+      smooth(BEND_CHANGE[0], BEND_CHANGE[1], Math.abs(arm.angles[1] - arm.angles[0] - (ARM_REST[1] - ARM_REST[0]))),
+    ));
     // What places one drawing of one arm.
     const settings = (kind, i) => {
       const part = this.skins[kind];
@@ -869,20 +955,39 @@ export class Avatar2DView {
       const longer = part.upperLength * (other.upperLength / part.upperLength - 1) * toOther;
       const foreMatch = 1 + (other.foreLength / part.foreLength - 1) * toOther;
       const upperAxis = [sign * part.upperAxis[0], part.upperAxis[1]];
+      // An upper arm that leans toward the viewer is seen shorter, and the elbow is as much nearer
+      // to the shoulder.
+      const upperLong = part.upperLength + longer;
+      const upperLess = upperLong * (1 - this.upperSeen(arm));
+      const short = this.foreshortening(arm);
+      const drawn = this.layers[ARM_DRAWINGS.find((entry) => entry[1] === kind && entry[2] === i)[0]];
+      const sleeve = drawn.sleeve;
+      const cuff = drawn.cuff;
       const move = [sign * (other.shoulder[0] - part.shoulder[0]) * toOther, (other.shoulder[1] - part.shoulder[1]) * toOther];
       const shoulderTurn = sign * (arm.angles[0] - part.upper);
       const along = turn(upperAxis[0], upperAxis[1], [0, 0], Math.cos(shoulderTurn), Math.sin(shoulderTurn));
       return {
-        part, shoulder, elbow, upperAxis, longer, foreMatch, move, shoulderTurn,
+        part, shoulder, elbow, upperAxis, longer, foreMatch, move, shoulderTurn, upperLong, upperLess, short, sleeve, cuff, joint: drawn.joint, fold: drawn.fold,
+        // How far the arm is below level (1 when it hangs). The held-out drawing has the top of
+        // its sleeve well above the joint of the shoulder; as that arm comes down, the cloth
+        // above the joint is drawn in toward it, so that the sleeve leaves the shoulder along
+        // the slope of the shoulder, as on the sample avatars, and does not stand up from it.
+        drop: kind === "out" ? smooth(1.45, 0.5, arm.angles[0]) : 0,
+        downAxis: [sign * part.upperAxis[1], -part.upperAxis[0]],
         axis: [sign * part.foreAxis[0], part.foreAxis[1]],
+        bendAxis: [sign * part.bendAxis[0], part.bendAxis[1]],
+        // the direction in which a point is moved to bring it nearer the middle of the sleeve
+        acrossAxis: [sign * part.bendAxis[1], -part.bendAxis[0]],
         elbowTurn: sign * (arm.angles[1] - arm.angles[0] - (part.fore - part.upper)),
+        gather: smooth(0.3, 1.6, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper))),
         // the turn of the elbow that makes the arm straight
         straightTurn: -sign * (part.fore - part.upper),
         // the hand and the cuff are a moment behind the forearm
         wristTurn: sign * (arm.angles[2] + this.drapes[i].behind * 0.8),
         // a forearm that points toward the viewer is seen shorter
-        foreScale: foreMatch * this.foreshortening(arm),
-        elbowNow: [elbow[0] + upperAxis[0] * longer, elbow[1] + upperAxis[1] * longer],
+        foreScale: foreMatch * short,
+        elbowStraight: [elbow[0] + upperAxis[0] * longer, elbow[1] + upperAxis[1] * longer],
+        elbowNow: [elbow[0] + upperAxis[0] * (longer - upperLess), elbow[1] + upperAxis[1] * (longer - upperLess)],
         lift: lifts[i],
         // where the shoulder is now, and the directions along and across the upper arm
         origin: [shoulder[0] + move[0], shoulder[1] + move[1]],
@@ -893,30 +998,70 @@ export class Avatar2DView {
     // Where a point of a drawing of the arm goes. `straight` gives the arm with the elbow and the
     // wrist straight and at its full length, which is how the two drawings are compared.
     const armPoint = (set, points, weights, index, straight) => {
-      const { part, shoulder, axis, upperAxis, longer, elbowNow } = set;
+      const { part, shoulder, axis, upperAxis, longer } = set;
+      const elbowNow = straight ? set.elbowStraight : set.elbowNow;
       let x = points[2 * index];
       let y = points[2 * index + 1];
       const past = weights.elbow[index];
-      if (longer !== 0) {
-        // the upper arm at the length the two drawings share
+      {
+        // the upper arm at the length the two drawings share, and as much of it as is seen
         const far = Math.min(1, Math.max(0, ((x - shoulder[0]) * upperAxis[0] + (y - shoulder[1]) * upperAxis[1]) / part.upperLength));
-        x += upperAxis[0] * longer * far;
-        y += upperAxis[1] * longer * far;
+        const more = longer - (straight ? 0 : set.upperLess);
+        x += upperAxis[0] * more * far;
+        y += upperAxis[1] * more * far;
       }
-      const foreScale = straight ? set.foreMatch : set.foreScale;
-      if (foreScale !== 1 && past > 0) {
+      // The forearm at the length the two drawings share. Of that, the sleeve from the elbow to
+      // the cuff is seen shorter when the forearm points toward the viewer; the cuff and the hand
+      // are moved with its end and keep their length.
+      const short = straight ? 1 : set.short;
+      const seen = (reach) => this.seenLength(reach, set.sleeve, set.cuff, short) * set.foreMatch;
+      if (past > 0 && (set.foreMatch !== 1 || short !== 1)) {
         const reach = (x - elbowNow[0]) * axis[0] + (y - elbowNow[1]) * axis[1];
-        x -= axis[0] * reach * (1 - foreScale) * past;
-        y -= axis[1] * reach * (1 - foreScale) * past;
+        const less = (reach - seen(reach)) * past;
+        x -= axis[0] * less;
+        y -= axis[1] * less;
       }
       const hand = weights.wrist[index];
       if (!straight && hand > 0 && set.wristTurn !== 0) {
-        const reach = part.wristLength * foreScale;
+        const reach = seen(part.wristLength);
         const at = [elbowNow[0] + axis[0] * reach, elbowNow[1] + axis[1] * reach];
         [x, y] = turn(x, y, at, Math.cos(hand * set.wristTurn), Math.sin(hand * set.wristTurn));
       }
       const elbowTurn = past * (straight ? set.straightTurn : set.elbowTurn);
+      if (!straight && set.gather > 0) {
+        // Where the sleeve folds, the cloth is gathered toward the joint before it is turned, the
+        // more the sharper the bend: the outside of the elbow then goes round the joint at the
+        // width of the sleeve, as the elbow of a thick sleeve does, and does not swing out wider.
+        const from = weights.elbowAlong[index];
+        // A sleeve that is wider than the joint is drawn in round it there, so the end of the
+        // upper arm does not stand out from under the forearm that lies over it.
+        if (from > -ELBOW_TAPER && from < set.fold[1] + 16) {
+          // (the joint is not in the middle of the sleeve as it is drawn: the sleeve is also moved
+          // across so that it is, and goes round the joint as far out on one side as on the other)
+          const { middle, half } = set.joint;
+          const across = weights.elbowAcross[index] - middle;
+          const wide = Math.max(0, Math.abs(across) - half);
+          const less = (middle + Math.sign(across) * wide) * set.gather * smooth(-ELBOW_TAPER, 0, from) * (1 - smooth(set.fold[1] * 0.4, set.fold[1] + 16, from));
+          x += set.acrossAxis[0] * less;
+          y += set.acrossAxis[1] * less;
+        }
+        if (from > set.fold[0] && from < set.fold[1]) {
+          const part = from / (from < 0 ? set.fold[0] : set.fold[1]);
+          const less = from * (1 - part * part) * set.gather;
+          x -= set.bendAxis[0] * less;
+          y -= set.bendAxis[1] * less;
+        }
+      }
       if (elbowTurn !== 0) [x, y] = turn(x, y, elbowNow, Math.cos(elbowTurn), Math.sin(elbowTurn));
+      if (set.drop > 0) {
+        const above = -weights.shoulderAcross[index];
+        if (above > 0) {
+          const along = weights.shoulderAlong[index];
+          const less = above * SHOULDER_DRAW * set.drop * smooth(-50, 0, along) * (1 - smooth(50, 130, along));
+          x += set.downAxis[0] * less;
+          y += set.downAxis[1] * less;
+        }
+      }
       const upper = weights.shoulder[index];
       const whole = upper * set.shoulderTurn;
       if (whole !== 0) [x, y] = turn(x, y, shoulder, Math.cos(whole), Math.sin(whole));

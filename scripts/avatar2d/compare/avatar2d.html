@@ -1,0 +1,45 @@
+<!doctype html>
+<!-- The 2D avatar alone, for compare.mjs: it is stepped from outside and gives each picture back. -->
+<body style="margin:0"><canvas id="c"></canvas>
+<script type="module">
+const query = new URLSearchParams(location.search);
+const { Avatar2DView } = await import("/avatar2d.js");
+const canvas = document.getElementById("c");
+const view = new Avatar2DView(canvas, "/avatar2d/");
+await view.load();
+view.resize(Number(query.get("w") ?? 460), Number(query.get("h") ?? 560));
+const pose = { vowels: [0, 0, 0, 0, 0], open: 0, talk: 0, smile: 0, surprise: 0, blinkLeft: 0, blinkRight: 0, yaw: 0, pitch: 0, roll: 0, breath: 0, bodyRoll: 0, x: 0 };
+for (const arm of view.arms) arm.phase = 0;
+window.view = view;
+// one step of time, and the picture after it
+window.step = (seconds) => { view.render(pose, seconds); return canvas.toDataURL("image/png"); };
+// the arms as given, without moving them, and the picture
+window.still = (right, left) => {
+  view.arms[0].angles = [...right];
+  view.arms[1].angles = [...left];
+  for (const arm of view.arms) arm.speeds = [0, 0, 0, 0, 0];
+  const move = view.moveArms;
+  view.moveArms = () => {};
+  view.render(pose, 0.0001);
+  view.moveArms = move;
+  return canvas.toDataURL("image/png");
+};
+// what the arms are doing right now, for the sample avatars to do the same
+window.state = () => {
+  const frame = view.frame();
+  const skin = view.skins.down;
+  const length = skin.upperLength + skin.foreLength;
+  return {
+    arms: view.arms.map((arm) => [arm.angles[0], arm.angles[1], arm.angles[2], view.foreshortening(arm), view.upperSeen(arm)]),
+    // the middle of the view from the middle of the figure, its top from the shoulders, its width
+    view: [frame.x + frame.w / 2 - view.rig.center, frame.y - skin.shoulder[1], frame.w],
+    // the elbow and the fingertips of each arm: out from the shoulder and down, in parts of the length of the arm
+    marks: view.arms.map((arm, i) => {
+      const [out, down] = view.tipFrom(arm, view.foreshortening(arm));
+      const upper = skin.upperLength * view.upperSeen(arm);
+      return { elbow: [(Math.sin(arm.angles[0]) * upper) / length, (Math.cos(arm.angles[0]) * upper) / length], tip: [out / length, down / length] };
+    }),
+  };
+};
+window.ready = true;
+</script>
