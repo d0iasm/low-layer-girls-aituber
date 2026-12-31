@@ -39,7 +39,7 @@ import {
   type CapturedUtterance,
   type VoiceReceiverLike,
 } from "./voiceLogger.js";
-import { ignorePaddingOnlyPackets } from "./voiceReceiver.js";
+import { ignoreUnreadablePackets } from "./voiceReceiver.js";
 import prism from "prism-media";
 
 function createFakeReceiver() {
@@ -722,9 +722,11 @@ test("createVoiceSpeaker starts playback before synthesis finishes and reports m
   speaker.stop();
 });
 
-test("ignorePaddingOnlyPackets drops padding-only RTP packets and passes the rest through", () => {
+test("ignoreUnreadablePackets drops padding-only packets and packets received before the DAVE keys", () => {
   const parsed: Buffer[] = [];
+  const dave = { protocolVersion: 1, session: { ready: true } };
   const receiver = {
+    voiceConnection: { state: { networking: { state: { dave } } } },
     // Stands in for transport decryption: the payload follows the clear-text header.
     decrypt: (buffer: Buffer) => buffer.subarray((buffer[0]! & 0x10) !== 0 ? 16 : 12),
     parsePacket(buffer: Buffer): Buffer | null {
@@ -732,7 +734,7 @@ test("ignorePaddingOnlyPackets drops padding-only RTP packets and passes the res
       return buffer;
     },
   };
-  ignorePaddingOnlyPackets(receiver);
+  ignoreUnreadablePackets(receiver);
   const packet = (firstByte: number, payload: number[]): Buffer =>
     Buffer.from([firstByte, 0x78, ...new Array<number>(10).fill(0), ...payload]);
   const parse = (buffer: Buffer) =>
@@ -749,6 +751,11 @@ test("ignorePaddingOnlyPackets drops padding-only RTP packets and passes the res
   const padded = packet(0xa0, [9, 9, 0, 2]);
   assert.equal(parse(padded), padded);
   const plain = packet(0x80, [9, 9, 9, 3]);
+  assert.equal(parse(plain), plain);
+
+  dave.session.ready = false;
+  assert.equal(parse(plain), null);
+  dave.protocolVersion = 0;
   assert.equal(parse(plain), plain);
 });
 
