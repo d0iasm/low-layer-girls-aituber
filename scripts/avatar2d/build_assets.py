@@ -79,8 +79,29 @@ def largest(mask, count=1):
 def differs(a, b, threshold=30):
     return np.abs(a - b).max(2) > threshold
 
+def defringe(picture, alpha):
+    """Takes the background out of the rim of a part.
+
+    Where a part meets the plain background, the pixels of its rim are a mix of the two, which
+    shows as a pale line on any other background. Those pixels get the colour of the nearest
+    pixel that is safely inside the part instead (usually its outline).
+    """
+    solid = alpha > 0.5
+    inside = ndimage.binary_erosion(solid, iterations=max(1, px(1.5)))
+    if not inside.any():
+        return picture
+    _, (iy, ix) = ndimage.distance_transform_edt(~inside, return_indices=True)
+    nearest = picture[iy, ix]
+    rim = (alpha > 0) & ~inside
+    # only where the rim is paler than the part, so that light details at an edge stay
+    paler = picture.sum(2) > nearest.sum(2) + 24
+    out = picture.copy()
+    out[rim & paler] = nearest[rim & paler]
+    return out
+
 def save(name, picture, alpha):
     alpha = np.clip(alpha, 0, 1)
+    picture = defringe(picture, alpha)
     # nothing is kept where the part is not, so that the files stay small
     picture = np.where(alpha[..., None] > 0, picture, 0)
     Image.fromarray(np.dstack([picture, alpha * 255]).astype(np.uint8)).save(f'{out}/{name}.png', optimize=True)
@@ -147,6 +168,12 @@ navy = (B[..., 2] - B[..., 0] > 25) & (B.sum(2) < 480)
 clip = (B.sum(2) > 520) & (lx > 366) & (lx < 412) & (ly > 88) & (ly < 126)
 hair = close(differs(B, bald) & head & (navy | clip), 1.5)
 hair = largest(open_(hair, 1), 3)
+# Between the strands the background shows. Closing the mask has covered those gaps, and they are
+# too thin or too blurred for the cut-out to find, so they are taken out here by their colour:
+# pale and not blue, unlike the hair, its streaks of light (which are blue) and the clip.
+pale = (B.sum(2) > 430) & (B[..., 2] - B[..., 0] < 28)
+gaps = hair & pale & ~ndimage.binary_dilation(clip, iterations=px(3))
+hair &= ~ndimage.binary_dilation(gaps, iterations=px(1))
 bald_head = ndimage.binary_fill_holes(close(differs(bald, nohead) & (ly < HEAD_BOTTOM), 3)) & ~((bald.sum(2) > 520) & (bald[..., 2] - bald[..., 0] > 40) & (ly >= 205))
 bald_head = open_(bald_head, 2)
 labels, _ = ndimage.label(bald_head)
