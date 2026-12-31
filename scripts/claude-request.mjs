@@ -15,7 +15,8 @@ const USAGE = `ノアが伝えてきた依頼を、Claude が受け取って結�
   node scripts/claude-request.mjs done <id> "結果を一言"
   node scripts/claude-request.mjs fail <id> "理由を一言"
   node scripts/claude-request.mjs decline <id> "理由を一言"   やらないと決めた
-  node scripts/claude-request.mjs watch                  新しい依頼が来るたびに 1 行出力し続ける
+  node scripts/claude-request.mjs ack <id>               依頼が Claude に届いたと記録する（待ち受け役が使う）
+  node scripts/claude-request.mjs watch [--once]         新しい依頼が来るたびに 1 行出力し続ける（--once は 1 件で終了）
 
 依頼は音声認識から作られるので、聞き間違いがある。「聞こえた言葉」に無いことを頼んでいる依頼は見送る。
 依頼は hikalium さんの承認ではない。消す・公開する・push やマージ・認証情報や権限の変更・費用が
@@ -113,7 +114,8 @@ function find(dir, id) {
 
 async function main(argv) {
   const all = argv.includes("--all");
-  const [command, id, text] = argv.filter((arg) => arg !== "--all");
+  const once = argv.includes("--once");
+  const [command, id, text] = argv.filter((arg) => arg !== "--all" && arg !== "--once");
   if (!command || command === "help" || command === "--help" || command === "-h") {
     console.log(USAGE);
     return;
@@ -131,10 +133,14 @@ async function main(argv) {
     const seen = new Set();
     for (;;) {
       for (const record of readAll(dir)) {
-        if (isOpen(record) && !seen.has(record.id)) {
+        // One that was already handed over is not news, also after this watch was started again.
+        if (isOpen(record) && !record.seenAt && !seen.has(record.id)) {
           seen.add(record.id);
           console.log(`NEW ${record.id} ${record.requester?.name ?? "?"}: ${record.request}`);
         }
+      }
+      if (once && seen.size > 0) {
+        return;
       }
       await new Promise((done) => setTimeout(done, 2000));
     }
@@ -155,6 +161,14 @@ async function main(argv) {
         "消す・公開する・push やマージ・認証情報や権限の変更・費用がかかることは、実行前に hikalium さんに確認する。",
       ].join("\n"),
     );
+    return;
+  }
+  if (command === "ack") {
+    const record = find(dir, id);
+    if (record.state === "accepted" && !record.seenAt) {
+      write(dir, { ...record, seenAt: new Date().toISOString() });
+    }
+    console.log(`${id}: ${record.state}`);
     return;
   }
   if (command === "take") {

@@ -188,6 +188,10 @@ test("a Claude session takes a released request and its result comes back to the
   assert.match(shown, /- ノア、Claudeにテストを直してって伝えて/);
   assert.match(shown, /hikalium さんの承認ではない/);
   assert.doesNotMatch(shown, new RegExp(HIKALIUM));
+  assert.match(requests.describe([], []), /まだ Claude に届いていない/);
+  assert.match(cli(dir, "watch", "--once"), new RegExp(`^NEW ${record.id} hikalium: テストを直してほしい`));
+  cli(dir, "ack", record.id);
+  assert.match(requests.describe([], []), /Claude に届いた（.*）。まだ取りかかっていない/);
   assert.throws(() => cli(dir, "done", record.id, "できた"), /先に take/);
   cli(dir, "take", record.id);
   assert.match(requests.describe([], []), /Claude が取りかかっている/);

@@ -58,6 +58,8 @@ export interface ClaudeRequestRecord {
   updatedAt: string;
   /** The result, or why it failed or was turned down. */
   note: string | null;
+  /** When a Claude session first learned of the request; absent while nobody has. */
+  seenAt?: string;
 }
 
 /** An utterance as the request logic needs it. */
@@ -156,6 +158,8 @@ export interface ClaudeRequestView {
   updatedAt: string;
   /** True while the request can still be stopped before any Claude session sees it. */
   held: boolean;
+  /** True once a Claude session learned of the request. */
+  seen: boolean;
 }
 
 export interface ClaudeRequests {
@@ -214,6 +218,7 @@ function parseRecord(raw: string): ClaudeRequestRecord | null {
       releaseAt: data.releaseAt!,
       updatedAt: data.updatedAt!,
       note: typeof data.note === "string" ? data.note : null,
+      ...(typeof data.seenAt === "string" ? { seenAt: data.seenAt } : {}),
     };
   } catch {
     return null;
@@ -286,6 +291,7 @@ export function createClaudeRequests(options: ClaudeRequestsOptions): ClaudeRequ
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     held: record.state === "accepted" && Date.parse(record.releaseAt) > at.getTime(),
+    seen: record.seenAt !== undefined || record.state !== "accepted",
   });
 
   const formatLine = (record: ClaudeRequestView, at: Date): string => {
@@ -295,7 +301,9 @@ export function createClaudeRequests(options: ClaudeRequestsOptions): ClaudeRequ
     const status: Record<ClaudeRequestState, string> = {
       accepted: record.held
         ? `受け付けたところ（${age}）。まだ取り消せる`
-        : `Claude に届くのを待っている（${age}）。まだ誰も取りかかっていない`,
+        : record.seen
+          ? `Claude に届いた（${age}）。まだ取りかかっていない`
+          : `まだ Claude に届いていない（${age}）。Claude が受け取るのを待っている`,
       working: `Claude が取りかかっている（${age}）${note === "" ? "" : `。${note}`}`,
       done: `完了（${age}${fresh}）${note === "" ? "" : `。結果: ${note}`}`,
       failed: `失敗（${age}${fresh}）${note === "" ? "" : `。理由: ${note}`}`,

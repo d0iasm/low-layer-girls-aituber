@@ -653,7 +653,7 @@ async function refreshClaudeRequests() {
       item.dataset.state = request.state;
       const state = document.createElement("span");
       state.className = "state";
-      state.textContent = request.held ? "保留中" : CLAUDE_REQUEST_LABELS[request.state] || request.state;
+      state.textContent = request.held ? "保留中" : request.state === "accepted" && !request.seen ? "未着" : CLAUDE_REQUEST_LABELS[request.state] || request.state;
       const text = document.createElement("span");
       text.textContent = request.request;
       const meta = document.createElement("div");
