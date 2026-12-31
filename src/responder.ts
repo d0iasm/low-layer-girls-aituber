@@ -11,6 +11,10 @@ const DEFAULT_MAX_HISTORY = 40;
 const NO_REPLY_TOKEN = "NO_REPLY";
 const SEE_CHAT_TOKEN = "SEE_CHAT";
 const AI_SPEAKER_NAME = "あなた";
+// The synthesized voice speaks about this many characters a second, punctuation included.
+const SPOKEN_CHARS_PER_SECOND = 5;
+// A reply that was cut off is not worth returning to after this long.
+const DEFAULT_UNSAID_TTL_MS = 60_000;
 
 export interface ConversationEntry {
   speakerName: string;
@@ -21,6 +25,21 @@ export interface ConversationEntry {
 interface StoredEntry extends ConversationEntry {
   role: "user" | "ai";
   seq: number;
+}
+
+/** A reply that was cut off by someone talking over it, and that may be worth saying again. */
+export interface UnsaidReply {
+  fullText: string;
+  /** Roughly the part that was heard before the cut. */
+  spokenText: string;
+  interruptedAt: Date;
+}
+
+/** Estimates which part of a reply had been spoken when its playback stopped after `playedMs`. */
+export function estimateSpokenText(text: string, playedMs: number): string {
+  const chars = Array.from(text);
+  const spokenChars = Math.floor((Math.max(0, playedMs) / 1000) * SPOKEN_CHARS_PER_SECOND);
+  return chars.slice(0, spokenChars).join("");
 }
 
 export interface ReplyInteractionParams {
@@ -36,6 +55,8 @@ export type ReplyInput = string | ChatContentPart[];
 export interface ChatContextSource {
   formatIndex(): string | null;
   resolveRefs(refs: readonly string[]): string[];
+  /** Called, without being awaited, with what was just opened so it can be remembered for later replies. */
+  rememberLook?(refs: readonly string[], parts: readonly ChatContentPart[]): void;
   loadAttachments(refs: readonly string[], signal?: AbortSignal): Promise<ChatContentPart[]>;
 }
 
@@ -82,12 +103,20 @@ export interface ConversationResponderOptions {
   onReply: (reply: string, generationMs: number) => void;
   onSkip?: () => void;
   onError: (error: unknown) => void;
+  /** How long a cut-off reply stays a candidate for being said again. */
+  unsaidTtlMs?: number;
   now?: () => Date;
 }
 
 export interface ConversationResponder {
   addUtterance(entry: ConversationEntry): void;
   recordSpokenReply(text: string, timestamp?: Date): void;
+  /**
+   * Corrects the history after a reply was cut off `playedMs` into its playback, and remembers
+   * the reply so that it can be said again once. Returns the part that was probably heard, or
+   * null when the reply had been said in full.
+   */
+  recordInterruptedReply(text: string, playedMs: number, remember?: boolean): string | null;
   notifySpeakerIdle(): void;
   stop(): void;
 }
@@ -105,6 +134,18 @@ export function parseReplyText(raw: string | undefined): string | null {
     return null;
   }
   return normalized;
+}
+
+/** Parses `F1: 説明 F2: 説明` (line breaks optional) into a description per ref. */
+export function parseAttachmentNotes(raw: string): Map<string, string> {
+  const notes = new Map<string, string>();
+  for (const match of raw.matchAll(/F(\d+)\s*[:：]\s*([\s\S]*?)(?=\s*F\d+\s*[:：]|$)/g)) {
+    const note = match[2]!.replace(/\s+/g, " ").trim();
+    if (note !== "") {
+      notes.set(`F${Number(match[1])}`, note);
+    }
+  }
+  return notes;
 }
 
 /**
@@ -144,6 +185,7 @@ export function formatConversationPrompt(
   quietGapMs = 450,
   /** Undefined when the chat is not connected; null when it is connected but has no readable post. */
   chatIndex?: string | null,
+  unsaid?: UnsaidReply | null,
   /** The file posting section, when posting is wired up. */
   fileShareStatus?: string,
 ): string {
@@ -168,6 +210,13 @@ export function formatConversationPrompt(
           ]),
     ...(fileShareStatus === undefined ? [] : [`--- ファイルの投稿 ---\n${fileShareStatus}`]),
     `--- 会話ログ ---\n${entries.map(formatEntryLine).join("\n")}`,
+    ...(unsaid
+      ? [
+          `--- 言いかけて中断した発言 ---\n約 ${Math.max(0, Math.round((now.getTime() - unsaid.interruptedAt.getTime()) / 1000))} 秒前、あなたは「${unsaid.fullText}」と言おうとして、${
+            unsaid.spokenText === "" ? "言い始めた直後" : `「${unsaid.spokenText}」のあたり`
+          }で割り込まれて中断した。続きは 2 人に伝わっていない。まだ言う価値があるときだけ、今の流れに合う形で言い直す。`,
+        ]
+      : []),
     `--- 最新の発話 ---\n${newEntries.map(formatEntryLine).join("\n")}`,
   ];
   return sections.join("\n\n");
@@ -237,6 +286,17 @@ export function createConversationResponder(
   let nextSeq = 1;
   let lastEvaluatedSeq = 0;
   let stopped = false;
+  const unsaidTtlMs = options.unsaidTtlMs ?? DEFAULT_UNSAID_TTL_MS;
+  let unsaid: UnsaidReply | null = null;
+  // Whether the reply being played was generated with a cut-off reply to return to.
+  let playingSecondAttempt = false;
+
+  const getUnsaid = (at: Date): UnsaidReply | null => {
+    if (unsaid && at.getTime() - unsaid.interruptedAt.getTime() > unsaidTtlMs) {
+      unsaid = null;
+    }
+    return unsaid;
+  };
 
   const clearTimer = (): void => {
     if (timer !== null) {
@@ -288,6 +348,7 @@ export function createConversationResponder(
       getFloorSilenceMs(),
       quietGapMs,
       options.chatContext ? options.chatContext.formatIndex() : undefined,
+      getUnsaid(currentNow),
       options.getFileShareStatus?.(),
     );
     lastEvaluatedSeq = evaluatedSeq;
@@ -320,6 +381,7 @@ export function createConversationResponder(
             if (stopped || abortController.signal.aborted) {
               return;
             }
+            options.chatContext.rememberLook?.(existingRefs, parts);
           }
           options.onChatLook?.(existingRefs, performance.now() - loadStartedAt);
           reply = await options.generator.generate(
@@ -396,6 +458,9 @@ export function createConversationResponder(
       if (stopped || text.trim() === "") {
         return;
       }
+      // Whatever is said next replaces the cut-off reply, whether or not it repeats it.
+      playingSecondAttempt = getUnsaid(timestamp) !== null;
+      unsaid = null;
       insertChronologically(
         history,
         {
@@ -407,6 +472,27 @@ export function createConversationResponder(
         },
         maxHistory,
       );
+    },
+    recordInterruptedReply(text: string, playedMs: number, remember = true): string | null {
+      if (stopped) {
+        return null;
+      }
+      const spokenText = estimateSpokenText(text, playedMs);
+      if (spokenText === text) {
+        return null;
+      }
+      const entry = history.findLast((candidate) => candidate.role === "ai" && candidate.text === text);
+      if (entry) {
+        entry.text =
+          spokenText === ""
+            ? "（言い始めた直後に割り込まれて中断した）"
+            : `${spokenText}…（ここで割り込まれて中断した）`;
+      }
+      // A reply that was cut off twice is given up, so the same thing is not pushed again and again.
+      if (remember && !playingSecondAttempt) {
+        unsaid = { fullText: text, spokenText, interruptedAt: now() };
+      }
+      return spokenText;
     },
     notifySpeakerIdle(): void {
       if (stopped) {

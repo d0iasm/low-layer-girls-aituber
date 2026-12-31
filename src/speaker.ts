@@ -102,7 +102,8 @@ export interface VoiceSpeakerOptions {
   stopPlayback?: () => void;
   /** `synthesisMs` is the time until enough audio was buffered to start. */
   onStart?: (text: string, synthesisMs: number) => void;
-  onPlaybackEnd?: (interrupted: boolean) => void;
+  /** `playedMs` is how long the reply had been playing, including the lead-in silence. */
+  onPlaybackEnd?: (interrupted: boolean, text: string, playedMs: number) => void;
   onDrop?: (text: string, reason: ReplyDropReason) => void;
   onIdle?: () => void;
   onError: (error: unknown) => void;
@@ -369,6 +370,7 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
     }
 
     phase = "playing";
+    const playbackStartedAt = performance.now();
     try {
       options.onStart?.(text, synthesisMs);
       await options.playPcm(speech.stream, signal);
@@ -378,7 +380,11 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
       }
     } finally {
       speech.stream.destroy();
-      options.onPlaybackEnd?.(attempt.signal.aborted);
+      options.onPlaybackEnd?.(
+        attempt.signal.aborted,
+        text,
+        performance.now() - playbackStartedAt,
+      );
     }
   };
 

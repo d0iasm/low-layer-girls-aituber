@@ -10,6 +10,7 @@ export const DEFAULT_CHAT_MAX_POSTS = 12;
 export const DEFAULT_CHAT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const MAX_INLINE_TEXT_CHARS = 400;
 const MAX_ATTACHMENTS_PER_LOOK = 6;
+const MAX_NOTE_CHARS = 240;
 const MAX_BINARY_BYTES = 12 * 1024 * 1024;
 const MAX_TEXT_FILE_BYTES = 256 * 1024;
 const MAX_TEXT_FILE_CHARS = 6000;
@@ -70,6 +71,8 @@ export interface ChatAttachment extends ChatAttachmentInput {
   /** Short handle the model uses to ask for this attachment, such as `F3`. */
   ref: string;
   kind: ChatAttachmentKind;
+  /** What the AI saw when it opened this attachment, so it does not have to open it again. */
+  note?: string;
 }
 
 interface StoredPost extends Omit<ChatPostInput, "attachments"> {
@@ -101,6 +104,10 @@ export interface ChatFeed {
   formatIndex(): string | null;
   /** The refs among the requested ones that exist. No refs means the newest post's attachments. */
   resolveRefs(refs: readonly string[]): string[];
+  /** Stores a description of an attachment that was opened. Unknown refs are ignored. */
+  setNote(ref: string, note: string): void;
+  /** The refs among the given ones that exist and have no description yet. */
+  refsWithoutNote(refs: readonly string[]): string[];
   /** Content blocks holding what the requested attachments contain. No refs means the newest post's attachments. */
   loadAttachments(refs: readonly string[], signal?: AbortSignal): Promise<ChatContentPart[]>;
   /** The bytes of one attachment, for posting it again. Rejects when it is gone or too large. */
@@ -167,7 +174,8 @@ function describeAttachment(attachment: ChatAttachment): string {
         : attachment.kind === "text"
           ? "テキストファイル"
           : "開けない形式";
-  return `${attachment.ref} ${attachment.name}（${kindLabel}, ${formatSize(attachment.size)}）`;
+  const seen = attachment.note ? `〔見た内容: ${attachment.note}〕` : "";
+  return `${attachment.ref} ${attachment.name}（${kindLabel}, ${formatSize(attachment.size)}）${seen}`;
 }
 
 function oneLine(text: string, maxChars: number): string {
@@ -328,6 +336,21 @@ export function createChatFeed(options: ChatFeedOptions = {}): ChatFeed {
         return (newest?.attachments ?? []).slice(0, MAX_ATTACHMENTS_PER_LOOK).map((entry) => entry.ref);
       }
       return [...new Set(refs)].filter((ref) => findAttachment(ref) !== null);
+    },
+
+    setNote(ref: string, note: string): void {
+      const found = findAttachment(ref);
+      const flat = note.replace(/\s+/g, " ").trim();
+      if (found && flat !== "") {
+        found.attachment.note = flat.length > MAX_NOTE_CHARS ? `${flat.slice(0, MAX_NOTE_CHARS)}…` : flat;
+      }
+    },
+
+    refsWithoutNote(refs: readonly string[]): string[] {
+      return refs.filter((ref) => {
+        const found = findAttachment(ref);
+        return found !== null && found.attachment.note === undefined;
+      });
     },
 
     async loadAttachments(

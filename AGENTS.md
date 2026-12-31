@@ -8,13 +8,13 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/index.ts`: 起動と `SIGINT` / `SIGTERM` の終了処理
 - `src/config.ts`: 環境変数の読み込み・検証・秘密情報マスキング
 - `src/discord.ts`: `/join`・`/leave` 登録、単一 VC セッション管理、起動時・入室時の自動参加と自動退出、文字起こし・返答・再生実行
-- `src/chatFeed.ts`: テキストチャットの直近投稿（本文・添付）のリングバッファ、返答プロンプト用の一覧整形、Discord CDN 限定の添付ダウンロード（画像は投稿時に先読み）
+- `src/chatFeed.ts`: テキストチャットの直近投稿（本文・添付）のリングバッファ、返答プロンプト用の一覧整形、Discord CDN 限定の添付ダウンロード（画像は投稿時に先読み）、一度開いた添付の「見た内容」メモ
 - `src/fileShare.ts`: チャットへのファイル投稿。返答に続く `POST_FILE` / `WRITE_FILE` 指示の解析、`share/` フォルダの一覧と読み出し、その場で書くファイルの中身の生成（Gemini Interactions API）
 - `src/chatLogger.ts`: Discord チャット向け起動ログ（`BOT` のみ）のフィルタリング、1.2 秒バッチ送信、2000 文字分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、`prism-media`（`opusscript`）によるデコード、発話切り出し（無音スキップ・30 秒分割）、ログ整形
 - `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外（`@discordjs/voice` の復号失敗対策）
 - `src/transcriber.ts`: 48kHz→16kHz PCM ダウンサンプリング、WAV 化、Gemini Interactions API 呼び出し
-- `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、Gemini Interactions API による返答生成（`NO_REPLY` 対応、`SEE_CHAT` で添付を開いて答え直す 2 段階目）
+- `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、割り込まれた返答の言い残し管理（履歴の訂正と 1 回だけの言い直し候補）、Gemini Interactions API による返答生成（`NO_REPLY` 対応、`SEE_CHAT` で添付を開いて答え直す 2 段階目）
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
 - `src/bargeIn.ts`: 再生中に重なった声を進行中のまま文字起こしし、言葉があれば譲り、笑い声などでは話し続ける判定
 - `src/speaker.ts`: Gemini Interactions API によるストリーミング TTS 合成、L16 PCM の 48kHz ステレオ逐次変換、事前合成・隙間待ち・取り下げ・割り込み停止付き Discord `AudioPlayer` 再生

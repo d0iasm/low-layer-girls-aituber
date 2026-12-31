@@ -9,6 +9,7 @@ import { loadSystemPrompt, selectAutoJoinChannelId, type VoiceChannelCandidate }
 import {
   createConversationResponder,
   createGeminiReplyGenerator,
+  estimateSpokenText,
   isSubstantiveUtterance,
   parseReplyText,
   type ReplyInteractionParams,
@@ -1036,7 +1037,11 @@ test("createVoiceSpeaker drops prepared replies on busy-timeout or cancelPending
       });
     },
     onStart: (text) => started.push(text),
-    onPlaybackEnd: (interrupted) => endedInterrupted.push(interrupted),
+    onPlaybackEnd: (interrupted, text, playedMs) => {
+      endedInterrupted.push(interrupted);
+      assert.equal(text, "active-speech");
+      assert.ok(playedMs >= 10 && playedMs < 1000);
+    },
     onDrop: (text, reason) => drops.push([text, reason]),
     onError: (err) => {
       throw err;
@@ -1164,4 +1169,64 @@ test("attachVoiceLogger snapshots the newest audio of utterances that are still 
 
   handle.stop();
   assert.deepEqual(handle.snapshotActiveSpeech(3, 300), []);
+});
+
+test("createConversationResponder records where a reply was cut off and offers it again once", async () => {
+  assert.equal(estimateSpokenText("アバターは青い髪がいいな。", 1200), "アバターは青");
+  assert.equal(estimateSpokenText("うん。", 5000), "うん。");
+
+  const prompts: string[] = [];
+  let nowMs = Date.parse("2026-12-20T00:00:00.000Z");
+  const responder = createConversationResponder({
+    debounceMs: 5,
+    unsaidTtlMs: 60_000,
+    now: () => new Date(nowMs),
+    generator: {
+      async generate(input) {
+        prompts.push(typeof input === "string" ? input : "");
+        return null;
+      },
+    },
+    onReply: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const say = async (text: string): Promise<string> => {
+    nowMs += 1000;
+    responder.addUtterance({ speakerName: "A", text, timestamp: new Date(nowMs) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return prompts.at(-1)!;
+  };
+
+  // A reply that was said in full leaves nothing to return to.
+  responder.recordSpokenReply("うん。");
+  assert.equal(responder.recordInterruptedReply("うん。", 5000), null);
+  assert.doesNotMatch(await say("それでね"), /言いかけて中断した発言/);
+
+  responder.recordSpokenReply("アバターは青い髪がいいな。");
+  assert.equal(responder.recordInterruptedReply("アバターは青い髪がいいな。", 1200), "アバターは青");
+  const offered = await say("ていうわけで候補を作らせたんですよ");
+  assert.match(offered, /あなた: アバターは青…（ここで割り込まれて中断した）/);
+  assert.match(offered, /約 1 秒前、あなたは「アバターは青い髪がいいな。」と言おうとして、「アバターは青」のあたりで割り込まれて/);
+  // It stays on offer while Noa keeps quiet.
+  assert.match(await say("どれにしようかな"), /言いかけて中断した発言/);
+
+  // Saying something uses up the offer, and a second cut is not remembered again.
+  responder.recordSpokenReply("私は青い髪がいいな。");
+  assert.equal(responder.recordInterruptedReply("私は青い髪がいいな。", 400), "私は");
+  const afterRetry = await say("それでさ");
+  assert.match(afterRetry, /あなた: 私は…（ここで割り込まれて中断した）/);
+  assert.doesNotMatch(afterRetry, /言いかけて中断した発言/);
+
+  // A cut-off reply expires, and fillers are never remembered.
+  responder.recordSpokenReply("NORの形だね、こだわりを感じるよ。");
+  responder.recordInterruptedReply("NORの形だね、こだわりを感じるよ。", 1000);
+  nowMs += 61_000;
+  assert.doesNotMatch(await say("ところで"), /言いかけて中断した発言/);
+  responder.recordSpokenReply("ちょっと見てみるね。");
+  responder.recordInterruptedReply("ちょっと見てみるね。", 600, false);
+  assert.doesNotMatch(await say("えっと"), /言いかけて中断した発言/);
+
+  responder.stop();
 });
