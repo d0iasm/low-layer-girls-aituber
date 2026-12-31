@@ -24,12 +24,13 @@ const DEFAULT_AVATAR_SCRIPT_PATH = fileURLToPath(
 );
 // The 2D avatar: its script and the parts cut from the illustration. A fixed table, like the
 // vendor files: no part of a request path is ever used to build a file path.
-const AVATAR_2D_PARTS = ["legs", "body", "arms", "armsup", "face", "hair", "blink", "happy", "nomouth"];
+const AVATAR_2D_PARTS = ["legs", "body", "armr", "arml", "face", "hair", "blink", "happy", "nomouth"];
 const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type: string]> = [
   ["/avatar2d.js", "avatar2d.js", "text/javascript; charset=utf-8"],
   ["/speechBubble.js", "speechBubble.js", "text/javascript; charset=utf-8"],
   ["/avatarZoom.js", "avatarZoom.js", "text/javascript; charset=utf-8"],
   ["/asmStream.js", "asmStream.js", "text/javascript; charset=utf-8"],
+  ["/gesture.js", "gesture.js", "text/javascript; charset=utf-8"],
   ["/avatar2d/meta.json", "avatar2d/meta.json", "application/json; charset=utf-8"],
   ...AVATAR_2D_PARTS.map(
     (name) => [`/avatar2d/${name}.png`, `avatar2d/${name}.png`, "image/png"] as const,

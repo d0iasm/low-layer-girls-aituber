@@ -1,10 +1,12 @@
 // Draws the pictures the parts of the 2D avatar are cut from, with the Gemini image model.
 // Usage: node --env-file=.env scripts/avatar2d/generate_variants.cjs <folder with original.jpg> [names]
-// original.jpg is the chosen illustration. base.jpg is the same picture redrawn at 2K; every other
-// picture is an edit of base.jpg (or of nohead.jpg) that changes one thing and leaves the rest in
-// place, so that build_assets.py can cut the parts by comparing them. Names that are left out are
-// all drawn, in the order they depend on each other. Look at each result before building: the
-// model sometimes moves the figure, and then that picture has to be drawn again.
+// original.jpg is the front view of the character in a T-pose (cut from the three-view sheet).
+// draft.jpg is the same picture redrawn at 4K, and base.jpg is the draft with the colour of the
+// eyes corrected; every other picture is an edit of base.jpg (or of nohead.jpg) that changes one
+// thing and leaves the rest in place, so that build_assets.py can cut the parts by comparing
+// them. Names that are left out are all drawn, in the order they depend on each other. Look at
+// each result before building: the model sometimes moves the figure, and then that picture has to
+// be drawn again.
 const fs = require("fs");
 const folder = process.argv[2];
 const key = process.env.GEMINI_API_KEY;
@@ -14,9 +16,13 @@ if (!folder || !key) {
 }
 // name: [picture it is drawn from, prompt]
 const VARIANTS = {
-  "base": [
+  "draft": [
     "original",
-    "Redraw this exact anime character illustration at higher resolution. It must be the same picture: same character, pose, proportions, position of every feature, colors, flat cel shading, line art and plain light-gray background, with nothing moved, added or removed. Only make the lines crisp and clean and the flat colors smooth, as if the original had been drawn at this larger size."
+    "Redraw this exact anime character illustration at much higher resolution, as the master front view for a rigged 2D puppet. It must be the same picture: same character, same T-pose, same proportions and position of every feature, same flat cel shading, same line art style and plain light-gray background, with nothing moved, added or removed. Make the lines crisp and clean and the flat colors smooth, as if drawn at this size. One correction only: her eyes are a clear light sky blue (not gray), with the same shape. The hoodie is sky blue, the hair navy, the shorts navy, the tights black. The whole figure, including both hands and the shoes, stays entirely inside the picture."
+  ],
+  "base": [
+    "draft",
+    "Edit this anime character illustration. Keep the character, pose, hair, hair clip, face shape, eyebrows, eyelashes, mouth, clothes, colors, line art, framing and background exactly the same, pixel for pixel. Change ONLY this: the irises of both eyes become a clear light sky blue (the same hue as her hoodie, a little deeper), with the same shape, size, pupils and highlights as now."
   ],
   "blink": [
     "base",
@@ -33,10 +39,6 @@ const VARIANTS = {
   "bald": [
     "base",
     "Edit this anime character illustration. Keep the face (eyes, eyebrows, nose, mouth, face outline, skin colour), the neck, the hoodie, hood, arms, hands, shorts, legs, colors, line art, framing and plain background exactly the same, pixel for pixel. Change ONLY this: remove all of her hair and the hair clip, as for a paper-doll parts sheet, leaving a clean bald head. Where the hair was, draw what it was hiding: the complete smooth rounded top and sides of the head in the same skin colour with a clean outline, the forehead, both ears, the sides of the neck, the complete hood and shoulders of the hoodie with their line art, and the plain background. Do not move or resize anything."
-  ],
-  "armsup": [
-    "base",
-    "Edit this anime character illustration. Keep the head, face, hair, torso of the hoodie, hood, drawstrings, chip emblem, shorts, legs, shoes, colors, line art style, line weight, framing and plain background exactly the same, pixel for pixel, and do not move or resize the body. Change ONLY the arms: she now raises BOTH hands, symmetrically, like a student raising hands or about to wave. Each upper arm goes out to the side from the shoulder, slightly above horizontal; each elbow is bent about 80 degrees so the forearm points straight up; each open hand is at about the height of the top of her head, palm facing the viewer with the fingers together and relaxed, well clear of the hair with a visible gap of background between hand and hair. Draw the loose sky-blue hoodie sleeves naturally for this pose, with the fabric hanging from the underside of the upper arms, natural folds at the armpits and elbows, and the ribbed cuffs at the wrists. The sides of the torso where the arms used to hang are now visible and drawn as the hoodie body with a clean outline. Both arms and hands must be entirely inside the picture."
   ],
   "noarms": [
     "nohead",
@@ -56,7 +58,7 @@ async function draw(name) {
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
     body: JSON.stringify({
       contents: [{ parts: [image, { text }] }],
-      generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "3:4", imageSize: "2K" } },
+      generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "1:1", imageSize: "4K" } },
     }),
   });
   const body = await response.json();
@@ -69,8 +71,8 @@ async function draw(name) {
 
 (async () => {
   const wanted = (process.argv[3] ?? Object.keys(VARIANTS).join(",")).split(",");
-  // base first, then what is drawn from it, then what is drawn from nohead
-  for (const stage of [["base"], ["blink", "happy", "nohead", "bald", "armsup"], ["noarms", "legs"]]) {
+  // each stage is drawn from the pictures of the one before
+  for (const stage of [["draft"], ["base"], ["blink", "happy", "nohead", "bald"], ["noarms", "legs"]]) {
     await Promise.all(stage.filter((name) => wanted.includes(name)).map(draw));
   }
 })().catch((error) => {

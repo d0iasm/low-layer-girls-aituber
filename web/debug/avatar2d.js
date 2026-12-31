@@ -1,24 +1,24 @@
 // The 2D avatar of the debug view: an illustration cut into parts that turn on joints, the way a
 // skeleton does (in the manner of Live2D). It takes the same pose that drives the VRM model.
 //
-// The parts in avatar2d/ are cut from the illustration by scripts/avatar2d/build_assets.py, each
-// on a canvas of the same size, with what the parts in front of it hide drawn in:
-// legs.png (the legs and shoes), body.png (the hoodie, the shorts and the neck), arms.png (the
-// sleeves and hands as they hang), armsup.png (the same arms drawn raised), face.png (the head
-// without hair) and hair.png. blink.png and happy.png replace the eyes, and nomouth.png covers
-// the drawn mouth with skin. The mouth itself is drawn here, as one shape that opens the way a
-// jaw does: the upper lip stays where it is and the lower lip goes down with the chin.
+// The parts in avatar2d/ are cut from a front view in a T-pose by scripts/avatar2d/build_assets.py.
+// Each is its own picture with what the parts in front of it hide drawn in: legs.png (the legs and
+// shoes), body.png (the hoodie without sleeves, the shorts and the neck), armr.png and arml.png
+// (the sleeves and hands, held out), face.png (the head without hair) and hair.png. blink.png and
+// happy.png replace the eyes, and nomouth.png covers the drawn mouth with skin. meta.json says
+// where each picture goes and where the joints are. The mouth itself is drawn here, as one shape
+// that opens the way a jaw does: the upper lip stays where it is and the lower lip goes down with
+// the chin.
 //
 // Bones do not bend: the head and the neck keep their shape and only turn, the neck on its base
 // and the head on the top of the neck; an arm turns at the shoulder, the elbow and the wrist.
 // A part that hangs from another goes where that one goes.
 
-const PARTS = ["legs", "body", "arms", "armsup", "face", "hair", "blink", "happy", "nomouth"];
+const PARTS = ["legs", "body", "armr", "arml", "face", "hair", "blink", "happy", "nomouth"];
 // from back to front
-const LAYERS = ["legs", "body", "arms", "armsup", "face", "hair"];
-// The part of the picture the face is painted in, so that only this much is sent to the GPU when
-// the eyes or the mouth change.
-const HEAD_BOX = { x: 288, y: 0, w: 320, h: 304 };
+const LAYERS = ["legs", "body", "armr", "arml", "face", "hair"];
+// The size of a cell of the mesh of each part, in the units of meta.json.
+const CELL = { legs: 16, body: 7, armr: 5, arml: 5, face: 4, hair: 4 };
 // What each vowel does to the mouth, in the order of the pose's vowels (aa ih ou ee oh):
 // how far the jaw drops (1 = the widest this face opens), the width of the mouth against the
 // closed mouth, and how round the lips are.
@@ -40,16 +40,9 @@ const MOUTH_STIFFNESS = 34;
 const LIP_LINE = "#7a5256";
 const MOUTH_INSIDE = "#9c4450";
 const TONGUE = "#e98e96";
-const GRID_X = 56;
-const GRID_Y = 76;
-// Places in the illustration, in its pixels.
-// The neck turns on its base inside the collar, and the head on the top of the neck (the joint
-// under the skull, which a front view shows between the mouth and the chin).
-const NECK = { x: 448, y: 258, top: 205, halfWidth: 30 };
-// The middle of the face and the reach of the skull around it, for turning and nodding.
-const FACE = { x: 447, y: 172, rx: 118, up: 128, down: 70 };
-// How far turning and nodding move the features across the face. The outline of the head stays.
-const HEAD_RADIUS = 40;
+// How far turning and nodding move the features across the face, against the half width of the
+// head. The outline of the head stays.
+const HEAD_DEPTH = 0.34;
 // Limits of the head against the shoulders, in radians: a person who is standing and talking
 // stays well inside the range of the neck.
 const HEAD_LIMIT = { yaw: 0.2, pitch: 0.12, roll: 0.09 };
@@ -57,50 +50,55 @@ const HEAD_LIMIT = { yaw: 0.2, pitch: 0.12, roll: 0.09 };
 const NECK_SHARE = 0.4;
 // The head follows the pose like a damped spring, so a turn takes about a third of a second.
 const HEAD_STIFFNESS = 9;
-// Joints of the arm on the left of the picture, in its two drawings; the other arm is the mirror
-// image. `down` hangs at the side, `up` is the raised hand. Both turn on the same shoulder.
-const ARM_SKINS = {
-  down: { shoulder: [352, 300], elbow: [334, 458], wrist: [283, 610] },
-  up: { shoulder: [352, 300], elbow: [215, 335], wrist: [210, 200] },
-};
 // Which way a bone points, as the angle from straight down toward the outside of the body.
 const heading = (a, b) => Math.atan2(a[0] - b[0], b[1] - a[1]);
-for (const skin of Object.values(ARM_SKINS)) {
-  skin.upper = heading(skin.shoulder, skin.elbow);
-  skin.fore = heading(skin.elbow, skin.wrist);
-}
-// An arm is in the raised drawing once the upper arm is this far from hanging.
-const ARM_SWAP = 0.78;
-const ARM_REST = [ARM_SKINS.down.upper, ARM_SKINS.down.fore, 0];
-// Largest angles of a gesture while talking, in radians. The shoulder lifts the arm away from the
-// body, the elbow bends the forearm toward the front of the body (an elbow does not bend outward),
-// and the hand turns a little on the wrist either way.
-const ARM_REACH = { shoulder: 0.14, elbow: 0.55, wrist: 0.22 };
-// A gesture takes about a third of a second to form, like the head.
-const ARM_STIFFNESS = 8;
-// Poses asked for by name, as the headings of the upper arm and the forearm of the avatar's own
-// right arm (the picture's left). Raising a hand takes most of a second, so a pose moves on a
-// softer spring; the forearm and the hand follow the upper arm a moment later.
-const POSE_STIFFNESS = 5.2;
+// An arm at rest: it hangs a little away from the body, the forearm a little further in, and
+// nothing is foreshortened. The four numbers of an arm are the headings of the upper arm and the
+// forearm, the turn of the hand on the wrist, and the length of the forearm as it is seen (less
+// than 1 when it points toward the viewer).
+const ARM_REST = [0.17, 0.08, 0, 1];
+// A small gesture takes about a third of a second to form, like the head.
+const ARM_STIFFNESS = 7;
+// Raising a hand takes most of a second, so a large move goes on a softer spring; the forearm and
+// the hand follow the upper arm a moment later.
+const POSE_STIFFNESS = 4.6;
+// Poses asked for by name.
 const ARM_POSES = {
-  up: { upper: 1.4, fore: 3.02, seconds: 10 },
+  up: { upper: 2.25, fore: 2.95, seconds: 10 },
   // waving: the forearm swings on the elbow, and the hand a little more on the wrist
-  wave: { upper: 1.3, fore: 3.1, swing: 0.3, rate: 2.6, seconds: 4.5 },
+  wave: { upper: 1.85, fore: 2.9, swing: 0.3, rate: 2.6, seconds: 4.5 },
 };
-// Which arms a pose moves; the first arm is the avatar's own right.
+// Which arms a pose moves; the first arm is the avatar's own right, on the left of the picture.
 const POSES = {
   RIGHT_UP: ["up", null], LEFT_UP: [null, "up"], BOTH_UP: ["up", "up"],
   RIGHT_WAVE: ["wave", null], LEFT_WAVE: [null, "wave"], BOTH_WAVE: ["wave", "wave"],
   DOWN: ["down", "down"],
 };
+// Gestures that go with talking (see gesture.js for when each is made). The arm ones give the
+// four numbers of an arm at the height of the gesture and how long it is held, in seconds; a
+// forearm that comes toward the viewer is drawn shorter. `beat` marks a word with a small bounce.
+const ARM_GESTURES = {
+  // the forearm comes up in front, the hand open to the side
+  beat: { arm: [0.2, 1.05, 0.1, 0.62], hold: 0.9, bounce: 0.1 },
+  // both hands apart: this much, all of it
+  open: { arm: [0.22, 1.2, 0.2, 0.6], hold: 1.3, both: true },
+  // a hand held up beside the shoulder: one, first, look
+  count: { arm: [0.3, 2.7, 0, 0.8], hold: 1.2, bounce: 0.06 },
+  // a hand on the chest: I, me
+  chest: { arm: [0.24, -2.2, -0.2, 0.55], hold: 1.2 },
+  // a small wave beside the shoulder
+  wave: { arm: [0.35, 2.75, 0, 0.74], hold: 1.5, swing: 0.24, rate: 2.9 },
+};
+// Gestures of the head, as the most it turns (radians) and how long the gesture lasts.
+const HEAD_GESTURES = {
+  nod: { axis: 1, amount: 0.1, seconds: 0.7 },
+  tilt: { axis: 2, amount: 0.065, seconds: 1.5 },
+  shake: { axis: 0, amount: 0.12, seconds: 0.9 },
+};
 // How fast the corners of the mouth move between the smile and the neutral line.
 const SMILE_STIFFNESS = 10;
-const CHIN = { x: 447, y: 224, rx: 46, ry: 26, top: 200 };
-const FEET_Y = 1175;
-// A little below the collarbone, where the speech bubble goes.
-const CHEST = { x: 448, y: 318 };
-// What a view shows at least: the bust, from just above the hair.
-const BUST = { width: 540, height: 540, top: -18 };
+// What a view shows at least, in the units of meta.json: from just above the hair to the waist.
+const VIEW = { width: 460, top: 32 };
 
 const smooth = (a, b, x) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -126,13 +124,13 @@ export class Avatar2DView {
     this.height = 0;
     // yaw, pitch and roll of the head, each with its speed
     this.head = { angles: [0, 0, 0], speeds: [0, 0, 0] };
-    // how far each arm is into a gesture (0 = hanging), with its speed, and what it is heading for
+    // Each arm: its four numbers (see ARM_REST) with their speeds, the pose being held and the
+    // gesture being made.
     this.arms = [0, 1].map(() => ({
-      value: 0, speed: 0, target: 0, until: 0, lift: 0.6, phase: Math.random() * 6.28,
-      // headings of the upper arm and the forearm and the turn of the hand, with their speeds,
-      // and the pose being held
-      angles: [...ARM_REST], speeds: [0, 0, 0], pose: null, poseUntil: 0, poseSince: 0,
+      phase: Math.random() * 6.28, angles: [...ARM_REST], speeds: [0, 0, 0, 0],
+      pose: null, poseUntil: 0, poseSince: 0, gesture: null,
     }));
+    this.headGesture = null;
     this.clock = 0;
     this.hair = 0;
     this.hairSpeed = 0;
@@ -148,12 +146,23 @@ export class Avatar2DView {
     const meta = await (await fetch(`${this.assets}meta.json`, { cache: "no-store" })).json();
     const images = await Promise.all(PARTS.map((name) => loadImage(`${this.assets}${name}.png`)));
     this.meta = meta;
+    this.rig = meta.rig;
     this.images = Object.fromEntries(PARTS.map((name, i) => [name, images[i]]));
     // pixels of the pictures per unit of meta.json
-    this.scale = this.images.face.naturalWidth / meta.width;
+    this.scale = meta.scale;
+    // sizes that were tuned on a head 236 units wide are given against the head of this figure
+    this.unit = this.rig.face.rx / 118;
+    const arm = this.rig.arm;
+    this.skin = {
+      ...arm,
+      upper: heading(arm.shoulder, arm.elbow),
+      fore: heading(arm.elbow, arm.wrist),
+      upperLength: Math.hypot(arm.elbow[0] - arm.shoulder[0], arm.elbow[1] - arm.shoulder[1]),
+      foreLength: Math.hypot(arm.tip[0] - arm.elbow[0], arm.tip[1] - arm.elbow[1]),
+    };
     this.face = document.createElement("canvas");
-    this.face.width = Math.round(HEAD_BOX.w * this.scale);
-    this.face.height = Math.round(HEAD_BOX.h * this.scale);
+    this.face.width = this.images.face.naturalWidth;
+    this.face.height = this.images.face.naturalHeight;
     this.faceContext = this.face.getContext("2d");
     this.createMesh();
     this.ready = true;
@@ -175,86 +184,90 @@ export class Avatar2DView {
       "precision mediump float;varying vec2 v;uniform sampler2D s;void main(){gl_FragColor=texture2D(s,v);}"));
     gl.linkProgram(program);
     gl.useProgram(program);
-
-    const { width, height } = this.meta;
-    const count = (GRID_X + 1) * (GRID_Y + 1);
-    this.rest = new Float32Array(count * 2);
-    this.positions = Object.fromEntries(LAYERS.map((name) => [name, new Float32Array(count * 2)]));
-    const uv = new Float32Array(count * 2);
-    const indices = [];
-    for (let j = 0; j <= GRID_Y; j++) {
-      for (let i = 0; i <= GRID_X; i++) {
-        const k = j * (GRID_X + 1) + i;
-        this.rest[2 * k] = (width * i) / GRID_X;
-        this.rest[2 * k + 1] = (height * j) / GRID_Y;
-        uv[2 * k] = i / GRID_X;
-        uv[2 * k + 1] = j / GRID_Y;
-        if (i < GRID_X && j < GRID_Y) indices.push(k, k + 1, k + GRID_X + 1, k + 1, k + GRID_X + 2, k + GRID_X + 1);
-      }
-    }
-    this.indexCount = indices.length;
-    this.weighArms();
-    const attribute = (name, data, usage) => {
-      const buffer = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-      const location = gl.getAttribLocation(program, name);
-      gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
-      return buffer;
-    };
-    attribute("t", uv, gl.STATIC_DRAW);
-    this.positionBuffer = attribute("p", this.positions.body, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
-
+    this.attributes = { p: gl.getAttribLocation(program, "p"), t: gl.getAttribLocation(program, "t") };
+    gl.enableVertexAttribArray(this.attributes.p);
+    gl.enableVertexAttribArray(this.attributes.t);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    this.textures = {};
+
+    // Each part has a mesh over its own box and its own picture.
+    this.layers = {};
+    this.positions = {};
     for (const name of LAYERS) {
-      this.textures[name] = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, this.textures[name]);
+      const box = this.meta.parts[name];
+      const nx = Math.max(2, Math.ceil(box.w / CELL[name]));
+      const ny = Math.max(2, Math.ceil(box.h / CELL[name]));
+      const count = (nx + 1) * (ny + 1);
+      const rest = new Float32Array(count * 2);
+      const uv = new Float32Array(count * 2);
+      const indices = [];
+      for (let j = 0; j <= ny; j++) {
+        for (let i = 0; i <= nx; i++) {
+          const k = j * (nx + 1) + i;
+          rest[2 * k] = box.x + (box.w * i) / nx;
+          rest[2 * k + 1] = box.y + (box.h * j) / ny;
+          uv[2 * k] = i / nx;
+          uv[2 * k + 1] = j / ny;
+          if (i < nx && j < ny) indices.push(k, k + 1, k + nx + 1, k + 1, k + nx + 2, k + nx + 1);
+        }
+      }
+      const buffer = (target, data, usage) => {
+        const made = gl.createBuffer();
+        gl.bindBuffer(target, made);
+        gl.bufferData(target, data, usage);
+        return made;
+      };
+      const positions = new Float32Array(count * 2);
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.images[name]);
+      this.positions[name] = positions;
+      this.layers[name] = {
+        rest, positions, texture, count: indices.length,
+        uvBuffer: buffer(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW),
+        positionBuffer: buffer(gl.ARRAY_BUFFER, positions, gl.DYNAMIC_DRAW),
+        indexBuffer: buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW),
+      };
     }
+    this.weighArms();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.clearColor(0, 0, 0, 0);
   }
 
   /**
-   * For each vertex of each drawing of the arms: how much it goes with the shoulder, and how
-   * much it is past the elbow and past the wrist.
+   * For each vertex of an arm: how much it goes with the upper arm, and how much it is past the
+   * elbow and past the wrist. Both arms are measured as the arm on the left of the picture.
    */
   weighArms() {
-    const centerX = this.meta.width / 2;
-    const count = this.rest.length / 2;
+    const { skin } = this;
+    const center = this.rig.center;
     const unit = (a, b) => {
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
       return [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
     };
-    this.armWeights = {};
-    for (const [name, skin] of Object.entries(ARM_SKINS)) {
-      const weights = { shoulder: new Float32Array(count), elbow: new Float32Array(count), wrist: new Float32Array(count) };
-      const upper = unit(skin.shoulder, skin.elbow);
-      const fore = unit(skin.elbow, skin.wrist);
-      const bend = unit([0, 0], [upper[0] + fore[0], upper[1] + fore[1]]);
+    const upper = unit(skin.shoulder, skin.elbow);
+    const fore = unit(skin.elbow, skin.wrist);
+    skin.foreAxis = fore;
+    for (const name of ["armr", "arml"]) {
+      const layer = this.layers[name];
+      const count = layer.rest.length / 2;
+      layer.weights = { shoulder: new Float32Array(count), elbow: new Float32Array(count), wrist: new Float32Array(count) };
       for (let k = 0; k < count; k++) {
-        // the right arm is measured as its mirror image
-        const x = centerX - Math.abs(this.rest[2 * k] - centerX);
-        const y = this.rest[2 * k + 1];
+        const x = name === "arml" ? 2 * center - layer.rest[2 * k] : layer.rest[2 * k];
+        const y = layer.rest[2 * k + 1];
         const along = (x - skin.shoulder[0]) * upper[0] + (y - skin.shoulder[1]) * upper[1];
-        // The cloth at the root of a sleeve stays on the shoulder; the raised drawing reaches a
-        // little into the body there.
-        weights.shoulder[k] = name === "up" ? smooth(-14, 34, along) : smooth(0, 26, along);
+        // The cloth at the root of a sleeve stays on the shoulder and the sleeve comes round to the
+        // arm over a short stretch, the way the cloth folds under an arm that is let down.
+        layer.weights.shoulder[k] = smooth(-16, 34, along);
         // The sleeve folds over a short stretch at the elbow, and the hand turns where it leaves
         // the cuff; the stretches between the joints keep their shape.
-        weights.elbow[k] = smooth(-24, 24, (x - skin.elbow[0]) * bend[0] + (y - skin.elbow[1]) * bend[1]);
-        weights.wrist[k] = smooth(0, 14, (x - skin.wrist[0]) * fore[0] + (y - skin.wrist[1]) * fore[1]);
+        layer.weights.elbow[k] = smooth(-15, 15, (x - skin.elbow[0]) * fore[0] + (y - skin.elbow[1]) * fore[1]);
+        layer.weights.wrist[k] = smooth(-2, 8, (x - skin.wrist[0]) * fore[0] + (y - skin.wrist[1]) * fore[1]);
       }
-      this.armWeights[name] = weights;
     }
   }
 
@@ -269,6 +282,7 @@ export class Avatar2DView {
       if (kind === null) continue;
       const arm = this.arms[i];
       arm.pose = kind === "down" ? null : kind;
+      arm.gesture = null;
       arm.poseSince = this.clock;
       arm.poseUntil = kind === "down" ? 0 : this.clock + ARM_POSES[kind].seconds;
     }
@@ -276,55 +290,100 @@ export class Avatar2DView {
   }
 
   /**
+   * Makes a gesture that goes with talking (see ARM_GESTURES and HEAD_GESTURES). `amount` (0 to 1)
+   * is how large it is, `side` the arm (0 = the avatar's own right) or the direction of the head.
+   * An arm that holds a pose that was asked for keeps it. Returns false for a name it does not know.
+   */
+  gesture(name, { amount = 1, side = 0 } = {}) {
+    const size = Math.min(1, Math.max(0.2, amount));
+    if (HEAD_GESTURES[name]) {
+      this.headGesture = { ...HEAD_GESTURES[name], since: this.clock, size, sign: side ? -1 : 1 };
+      return true;
+    }
+    const shape = ARM_GESTURES[name];
+    if (!shape) return false;
+    for (const [i, arm] of this.arms.entries()) {
+      if (!shape.both && i !== (side ? 1 : 0)) continue;
+      if (arm.pose) continue;
+      arm.gesture = { shape, size, since: this.clock, until: this.clock + shape.hold * (0.8 + 0.4 * size) };
+    }
+    return true;
+  }
+
+  /** Ends the gestures that are being made (the voice stopped): everything goes back to rest. */
+  relax() {
+    for (const arm of this.arms) {
+      if (arm.gesture) arm.gesture.until = Math.min(arm.gesture.until, this.clock + 0.15);
+    }
+    if (this.headGesture) this.headGesture.seconds = Math.min(this.headGesture.seconds, this.clock - this.headGesture.since + 0.2);
+  }
+
+  /** What the gesture of the head adds to its yaw, pitch and roll right now. */
+  headOffsets() {
+    const offsets = [0, 0, 0];
+    const made = this.headGesture;
+    if (!made) return offsets;
+    const t = this.clock - made.since;
+    if (t >= made.seconds) {
+      this.headGesture = null;
+      return offsets;
+    }
+    const size = made.amount * made.size;
+    if (made.axis === 1) {
+      // a nod: down, and back up with a small rebound
+      offsets[1] = size * Math.sin((Math.PI * 2 * t) / made.seconds) * (t < made.seconds / 2 ? 1 : 0.25);
+    } else if (made.axis === 2) {
+      // a tilt to one side, held, then back
+      offsets[2] = made.sign * size * smooth(0, 0.3, t) * (1 - smooth(made.seconds - 0.45, made.seconds, t));
+    } else {
+      // a small shake: to one side, to the other, and still
+      offsets[0] = made.sign * size * Math.sin((Math.PI * 4 * t) / made.seconds) * (1 - t / made.seconds);
+    }
+    return offsets;
+  }
+
+  /**
    * Moves the joints of the arms toward what they should be doing: a pose that was asked for, a
-   * small gesture while talking, or hanging.
+   * gesture, or hanging.
    */
   moveArms(pose, delta) {
     const step = Math.min(delta, 0.05);
     this.clock += step;
-    const talk = Math.min(1, Math.max(0, pose.talk ?? 0));
     for (const arm of this.arms) {
       if (arm.pose && this.clock >= arm.poseUntil) arm.pose = null;
-      if (this.clock >= arm.until) {
-        // While talking, a gesture is held for a second or two; in between the arm hangs.
-        const gesturing = talk > 0.5 && Math.random() < 0.6;
-        arm.target = gesturing ? 0.35 + 0.65 * Math.random() : 0;
-        // some gestures are mostly the forearm, others take the whole arm away from the side
-        if (gesturing) arm.lift = 0.25 + 0.75 * Math.random();
-        arm.until = this.clock + (gesturing ? 0.7 + 1.3 * Math.random() : 0.5 + 1.5 * Math.random());
-      }
-      const wanted = Math.min(1, Math.max(0, arm.target * talk));
-      arm.speed += ((wanted - arm.value) * ARM_STIFFNESS ** 2 - arm.speed * 2 * ARM_STIFFNESS) * step;
-      arm.value += arm.speed * step;
-
+      if (arm.gesture && this.clock >= arm.gesture.until) arm.gesture = null;
       let targets;
       let stiffness = POSE_STIFFNESS;
       if (arm.pose) {
         const shape = ARM_POSES[arm.pose];
         const swing = shape.swing ? shape.swing * Math.sin((this.clock - arm.poseSince) * shape.rate * 2.2) : 0;
-        targets = [shape.upper, shape.fore + swing, swing * 0.5];
+        targets = [shape.upper, shape.fore + swing, swing * 0.5, 1];
+      } else if (arm.gesture) {
+        const { shape, size, since } = arm.gesture;
+        const t = this.clock - since;
+        // a larger gesture goes further from rest; a small one is the same shape, nearer to it
+        targets = shape.arm.map((value, i) => ARM_REST[i] + (value - ARM_REST[i]) * (0.55 + 0.45 * size));
+        if (shape.bounce) targets[1] += shape.bounce * size * Math.sin(t * 11) * Math.exp(-t * 3.2);
+        if (shape.swing) {
+          const swing = shape.swing * size * Math.sin(t * shape.rate * 2.2);
+          targets[1] += swing;
+          targets[2] += swing * 0.5;
+        }
+        stiffness = ARM_STIFFNESS;
       } else {
-        // A gesture: the arm leaves the side and the forearm comes toward the front of the body
-        // (an elbow does not bend outward). A hanging arm is not quite still.
-        const gesture = arm.value;
-        const idle = 0.006 * Math.sin(this.clock * 0.8 + arm.phase);
-        const wave = Math.sin(this.clock * 2.3 + arm.phase) * gesture;
-        const upper = ARM_REST[0] + ARM_REACH.shoulder * gesture * arm.lift + idle;
-        targets = [
-          upper,
-          upper + (ARM_REST[1] - ARM_REST[0]) - ARM_REACH.elbow * gesture,
-          ARM_REACH.wrist * (0.4 * gesture + 0.6 * wave),
-        ];
-        // small gestures are quick; coming down from a pose is not
-        if (arm.angles[0] < 0.4) stiffness = ARM_STIFFNESS;
+        // A hanging arm is not quite still.
+        const idle = 0.008 * Math.sin(this.clock * 0.8 + arm.phase);
+        targets = [ARM_REST[0] + idle, ARM_REST[1] + idle * 1.6, 0, 1];
+        // coming down from a raised hand is slower than letting a gesture go
+        if (arm.angles[0] < 0.7) stiffness = ARM_STIFFNESS * 0.8;
       }
       // A hand goes up the way a person raises it: the elbow folds early, so the hand rises close
       // to the body instead of swinging out at arm's length. On the way down the upper arm comes
       // first and the elbow opens last. The hand is a moment behind the forearm.
       const rising = targets[0] > arm.angles[0] + 0.03;
       const large = Math.abs(targets[0] - arm.angles[0]) > 0.3;
-      const follow = large ? (rising ? [1, 1.45, 1] : [1, 0.62, 0.8]) : [1, 0.88, 0.8];
-      for (let i = 0; i < 3; i++) {
+      const follow = large ? (rising ? [1, 1.45, 1, 1] : [1, 0.62, 0.8, 1]) : [1, 0.9, 0.8, 1];
+      for (let i = 0; i < 4; i++) {
         const k = stiffness * follow[i];
         arm.speeds[i] += ((targets[i] - arm.angles[i]) * k ** 2 - arm.speeds[i] * 2 * k) * step;
         arm.angles[i] += arm.speeds[i] * step;
@@ -340,22 +399,46 @@ export class Avatar2DView {
     this.canvas.height = height;
   }
 
-  /** The part of the illustration that is shown: the bust fitted into the narrower side. */
+  /** Where the tip of each hand is, in the units of meta.json, from the joints as they are now. */
+  handTips() {
+    const { skin } = this;
+    const center = this.rig.center;
+    return this.arms.map((arm, i) => {
+      const sign = i === 0 ? -1 : 1;
+      const [upper, fore, , short] = arm.angles;
+      const out = Math.sin(upper) * skin.upperLength + Math.sin(fore) * skin.foreLength * short;
+      const down = Math.cos(upper) * skin.upperLength + Math.cos(fore) * skin.foreLength * short;
+      return [center + sign * (center - skin.shoulder[0] + out), skin.shoulder[1] + down];
+    });
+  }
+
+  /**
+   * The part of the illustration that is shown: from above the hair to the waist, fitted into the
+   * narrower side. A raised hand that goes beyond that takes the view a step back.
+   */
   frame() {
     const aspect = this.width / this.height;
-    // A raised arm reaches beyond the bust, so the view takes a step back for it.
-    // The forearm leads on the way up, so it is the forearm that tells how far to step back.
-    const reach = Math.max(...this.arms.map((arm) => Math.max(smooth(0.2, 0.8, arm.angles[0]), smooth(0.45, 1.1, arm.angles[1]))));
-    const w = Math.max(BUST.width + 250 * reach, BUST.height * aspect);
+    const center = this.rig.center;
+    let half = VIEW.width / 2;
+    let top = VIEW.top;
+    for (const [i, [x, y]] of this.handTips().entries()) {
+      // only for an arm that is raised from the shoulder: the small gestures of talking stay
+      // inside the view, and the view stays where it is for them
+      const raised = smooth(0.5, 1.0, this.arms[i].angles[0]);
+      half = Math.max(half, half + (Math.abs(x - center) + 20 - half) * raised);
+      top = Math.min(top, top + (y - 26 - top) * raised);
+    }
+    const w = Math.max(2 * half, VIEW.width * aspect);
     // A tall panel keeps the top of the head where it is and shows more of the body below.
-    return { x: this.meta.width / 2 - w / 2, y: BUST.top, w, h: w / aspect };
+    return { x: center - w / 2, y: top, w, h: w / aspect };
   }
 
   /** Where the chest is in the view, as fractions of its width and height (for the speech bubble). */
   chestAnchor() {
     if (!this.ready || this.width === 0) return null;
     const view = this.frame();
-    return { x: (CHEST.x - view.x) / view.w, y: (CHEST.y - view.y) / view.h };
+    const { chest } = this.rig;
+    return { x: (chest.x - view.x) / view.w, y: (chest.y - view.y) / view.h };
   }
 
   /**
@@ -363,9 +446,8 @@ export class Avatar2DView {
    * deformed mesh, so it follows the head however the head is moved.
    */
   mouthAnchor() {
-    if (!this.ready || this.width === 0 || !this.rest || !this.positions) return null;
-    const { rest } = this;
-    const positions = this.positions.face;
+    if (!this.ready || this.width === 0 || !this.layers) return null;
+    const { rest, positions } = this.layers.face;
     const mouth = this.meta.mouth;
     if (this.mouthVertex === undefined) {
       let best = Infinity;
@@ -459,13 +541,13 @@ export class Avatar2DView {
     }
     outline.closePath();
     context.save();
-    if (opening > 0.6) {
+    if (opening > halfWidth * 0.04) {
       context.fillStyle = MOUTH_INSIDE;
       context.fill(outline);
       context.save();
       context.clip(outline);
       // the tongue rises from the lower lip as the jaw drops
-      context.globalAlpha = Math.min(1, opening / 6);
+      context.globalAlpha = Math.min(1, opening / (halfWidth * 0.4));
       context.fillStyle = TONGUE;
       context.beginPath();
       context.ellipse(x, cornerY + curve + lower + opening * 0.15, w * 0.6, lower * 0.6, 0, 0, Math.PI * 2);
@@ -474,13 +556,13 @@ export class Avatar2DView {
     }
     context.lineJoin = "round";
     context.lineCap = "round";
-    context.lineWidth = 2.1;
+    context.lineWidth = halfWidth * 0.145;
     context.strokeStyle = LIP_LINE;
     context.stroke(outline);
     context.restore();
   }
 
-  /** Eyes and mouth for this pose, painted over the base illustration. */
+  /** Eyes and mouth for this pose, painted over the face. */
   paintFace(pose) {
     const happy = pose.surprise > 0.5 ? 0 : smooth(0.55, 0.9, pose.smile);
     const blink = Math.max(pose.blinkLeft, pose.blinkRight) * (1 - happy);
@@ -491,14 +573,14 @@ export class Avatar2DView {
     this.faceKey = key;
 
     const context = this.faceContext;
-    const { parts, width: imageWidth, height: imageHeight } = this.meta;
+    const { parts } = this.meta;
     const k = this.scale;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalAlpha = 1;
     context.clearRect(0, 0, this.face.width, this.face.height);
+    context.drawImage(this.images.face, 0, 0);
     // from here on in the units of meta.json, like the mesh
-    context.setTransform(k, 0, 0, k, -HEAD_BOX.x * k, -HEAD_BOX.y * k);
-    context.drawImage(this.images.face, 0, 0, imageWidth, imageHeight);
+    context.setTransform(k, 0, 0, k, -parts.face.x * k, -parts.face.y * k);
     const put = (name, alpha) => {
       if (alpha <= 0.004) return;
       context.globalAlpha = Math.min(1, alpha);
@@ -516,63 +598,73 @@ export class Avatar2DView {
   deform(pose, delta) {
     const view = this.frame();
     const step = Math.min(delta, 0.05);
-    // How far each arm is raised (0 hanging, 1 hand up). A raised arm takes the shoulder up with
-    // it, and the body and the head lean a little the other way to keep the balance.
-    const raised = this.arms.map((arm) => smooth(0.45, 1.4, arm.angles[0]));
+    const { rig, unit, skin } = this;
+    const { neck: NECK, face: FACE, chin: CHIN } = rig;
+    const centerX = rig.center;
+    const shoulderY = skin.shoulder[1];
+    // How far each arm is raised above the shoulder (0 level or lower, 1 hand up). A raised arm
+    // takes the shoulder up with it, and the body and the head lean a little the other way to
+    // keep the balance.
+    const raised = this.arms.map((arm) => smooth(1.5, 2.4, arm.angles[0]));
     const balance = raised[0] - raised[1];
     const limits = [HEAD_LIMIT.yaw, HEAD_LIMIT.pitch, HEAD_LIMIT.roll];
     const { angles, speeds } = this.head;
+    const added = this.headOffsets();
     for (const [i, target] of [pose.yaw, -pose.pitch, -pose.roll - 0.022 * balance].entries()) {
-      const wanted = Math.max(-limits[i], Math.min(limits[i], target));
+      const wanted = Math.max(-limits[i], Math.min(limits[i], target + added[i]));
       speeds[i] += ((wanted - angles[i]) * HEAD_STIFFNESS ** 2 - speeds[i] * 2 * HEAD_STIFFNESS) * step;
       angles[i] += speeds[i] * step;
     }
     const roll = angles[2];
-    const yaw = HEAD_RADIUS * Math.sin(angles[0]);
-    const pitch = HEAD_RADIUS * Math.sin(angles[1]);
+    const radius = FACE.rx * HEAD_DEPTH;
+    const yaw = radius * Math.sin(angles[0]);
+    const pitch = radius * Math.sin(angles[1]);
     const breath = 0.5 + pose.breath / 0.024;
     const bodyRoll = -pose.bodyRoll * 0.6 + 0.006 * balance;
-    const shift = pose.x * 250;
-    const centerX = this.meta.width / 2;
+    const shift = pose.x * 250 * unit;
     const cosBody = Math.cos(bodyRoll);
     const sinBody = Math.sin(bodyRoll);
-    const { rest } = this;
 
     // What the whole figure does to a point: breathing lifts the shoulders (and everything they
     // carry) while the hem stays, and the body sways a little over the feet, which stay where
     // they are. `height` is where on the body the point hangs.
     const place = (positions, k, x, y, height) => {
-      y -= breath * 3.2 * smooth(640, 300, height);
+      y -= breath * 3.2 * unit * smooth(rig.hem, shoulderY, height);
       const bx = x - centerX;
-      const by = y - FEET_Y;
-      const sway = smooth(FEET_Y - 60, 300, height);
+      const by = y - rig.feet;
+      const sway = smooth(rig.feet - 40, shoulderY, height);
       x = centerX + bx * cosBody - by * sinBody * sway + shift * sway;
-      y = FEET_Y + bx * sinBody * sway + by * cosBody;
+      y = rig.feet + bx * sinBody * sway + by * cosBody;
       positions[k] = ((x - view.x) / view.w) * 2 - 1;
       positions[k + 1] = 1 - ((y - view.y) / view.h) * 2;
     };
     const turn = (x, y, [jx, jy], cos, sin) => [jx + (x - jx) * cos - (y - jy) * sin, jy + (x - jx) * sin + (y - jy) * cos];
 
-    const legs = this.positions.legs;
-    for (let k = 0; k < rest.length; k += 2) place(legs, k, rest[k], rest[k + 1], rest[k + 1]);
+    {
+      const { rest, positions } = this.layers.legs;
+      for (let k = 0; k < rest.length; k += 2) place(positions, k, rest[k], rest[k + 1], rest[k + 1]);
+    }
 
     // The neck turns on its base as one piece.
     const neck = [NECK.x, NECK.y];
     const cosNeck = Math.cos(roll * NECK_SHARE);
     const sinNeck = Math.sin(roll * NECK_SHARE);
-    const body = this.positions.body;
-    for (let k = 0; k < rest.length; k += 2) {
-      const x0 = rest[k];
-      const y0 = rest[k + 1];
-      let x = x0;
-      let y = y0;
-      if (y0 < NECK.y && Math.abs(x0 - NECK.x) < NECK.halfWidth) [x, y] = turn(x0, y0, neck, cosNeck, sinNeck);
-      // the chest widens a little with the breath
-      x += (x0 - centerX) * 0.006 * breath * smooth(250, 330, y0) * (1 - smooth(330, 640, y0));
-      // a raised arm pulls its shoulder up
-      const lift = raised[x0 < centerX ? 0 : 1];
-      if (lift > 0) y -= 5 * lift * smooth(40, 110, Math.abs(x0 - centerX)) * (1 - smooth(300, 420, y0)) * smooth(230, 270, y0);
-      place(body, k, x, y, y0);
+    {
+      const { rest, positions } = this.layers.body;
+      for (let k = 0; k < rest.length; k += 2) {
+        const x0 = rest[k];
+        const y0 = rest[k + 1];
+        let x = x0;
+        let y = y0;
+        const side = Math.abs(x0 - centerX);
+        if (y0 < NECK.y && side < NECK.halfWidth) [x, y] = turn(x0, y0, neck, cosNeck, sinNeck);
+        // the chest widens a little with the breath
+        x += (x0 - centerX) * 0.006 * breath * smooth(shoulderY - 40, shoulderY + 20, y0) * (1 - smooth(shoulderY + 20, rig.hem, y0));
+        // a raised arm pulls its shoulder up
+        const lift = raised[x0 < centerX ? 0 : 1];
+        if (lift > 0) y -= 5 * unit * lift * smooth(26, 72, side) * (1 - smooth(shoulderY, shoulderY + 70, y0)) * smooth(NECK.y - 22, NECK.y + 8, y0);
+        place(positions, k, x, y, y0);
+      }
     }
 
     // The head keeps its shape and turns on the top of the neck, which the neck carries along.
@@ -582,12 +674,13 @@ export class Avatar2DView {
     this.hairSpeed += ((target - this.hair) * 90 - this.hairSpeed * 9) * step;
     this.hair += this.hairSpeed * step;
     const behind = Math.max(-3, Math.min(3, this.hair - target));
-    const swing = behind * 1.8;
+    const swing = behind * 1.8 * unit;
     const jawDrop = 2 * this.meta.mouth.halfWidth * MAX_OPENING * this.mouth.jaw * 0.3;
     const top = [NECK.x, NECK.top];
     const headTurn = roll * (1 - NECK_SHARE);
+    const tipsFrom = FACE.y + 0.1 * FACE.down;
     for (const name of ["face", "hair"]) {
-      const positions = this.positions[name];
+      const { rest, positions } = this.layers[name];
       const isHair = name === "hair";
       // the hair is up to a degree behind the head
       const angle = headTurn + (isHair ? behind * 0.006 : 0);
@@ -605,11 +698,11 @@ export class Avatar2DView {
         x += yaw * dome * depth;
         y += pitch * dome * depth;
         if (isHair) {
-          const side = Math.abs(x0 - NECK.x);
-          x += swing * smooth(175, 245, y0) * smooth(40, 95, side) * (1 - smooth(120, 160, side));
+          const side = Math.abs(x0 - NECK.x) / FACE.rx;
+          x += swing * smooth(tipsFrom, tipsFrom + 46, y0) * smooth(0.34, 0.8, side);
         } else if (jawDrop > 0 && y0 > CHIN.top) {
           const reach = Math.hypot((x0 - CHIN.x) / CHIN.rx, (y0 - CHIN.y) / CHIN.ry);
-          if (reach < 1) y += jawDrop * (1 - reach * reach) * smooth(CHIN.top, CHIN.top + 12, y0);
+          if (reach < 1) y += jawDrop * (1 - reach * reach) * smooth(CHIN.top, CHIN.top + 8, y0);
         }
         [x, y] = turn(x, y, top, cosHead, sinHead);
         [x, y] = turn(x, y, neck, cosNeck, sinNeck);
@@ -617,41 +710,45 @@ export class Avatar2DView {
       }
     }
 
-    // An arm hangs from the shoulder and goes with it. Each arm has two drawings, hanging and
-    // raised; the one nearer to where the arm is now is shown, posed to the same bones. Seen from
-    // the front, the picture's left arm leaves the body with a positive angle; the right arm is
-    // the mirror image.
+    // An arm hangs from the shoulder and goes with it. It is drawn held out; the joints turn it to
+    // where it is now. Seen from the front, the arm on the left of the picture leaves the body
+    // with a positive angle; the other arm is the mirror image.
     const mirror = ([x, y]) => [2 * centerX - x, y];
-    for (const [layer, skinName] of [["arms", "down"], ["armsup", "up"]]) {
-      const positions = this.positions[layer];
-      const skin = ARM_SKINS[skinName];
-      const weights = this.armWeights[skinName];
+    for (const [i, name] of ["armr", "arml"].entries()) {
+      const { rest, positions, weights } = this.layers[name];
+      const arm = this.arms[i];
+      const right = i === 1;
+      const sign = right ? -1 : 1;
+      const joint = (point) => (right ? mirror(point) : point);
+      const shoulder = joint(skin.shoulder);
+      const elbow = joint(skin.elbow);
+      const wrist = joint(skin.wrist);
+      const axis = [sign * skin.foreAxis[0], skin.foreAxis[1]];
+      const shoulderTurn = sign * (arm.angles[0] - skin.upper);
+      const elbowTurn = sign * (arm.angles[1] - arm.angles[0] - (skin.fore - skin.upper));
+      const wristTurn = sign * arm.angles[2];
+      const shorter = 1 - Math.min(1, Math.max(0.4, arm.angles[3]));
       for (let k = 0; k < rest.length; k += 2) {
         const index = k >> 1;
-        const right = rest[k] > centerX;
-        const arm = this.arms[right ? 1 : 0];
-        if ((arm.angles[0] > ARM_SWAP) !== (skinName === "up")) {
-          // the other drawing of this arm is the one on show
-          positions[k] = 4;
-          positions[k + 1] = 4;
-          continue;
-        }
-        const sign = right ? -1 : 1;
-        const joint = (point) => (right ? mirror(point) : point);
-        const shoulderTurn = arm.angles[0] - skin.upper;
-        const elbowTurn = arm.angles[1] - arm.angles[0] - (skin.fore - skin.upper);
-        const turns = [
-          [joint(skin.wrist), weights.wrist[index] * sign * arm.angles[2]],
-          [joint(skin.elbow), weights.elbow[index] * sign * elbowTurn],
-          [joint(skin.shoulder), weights.shoulder[index] * sign * shoulderTurn],
-        ];
         let x = rest[k];
         let y = rest[k + 1];
-        for (const [point, angle] of turns) {
-          if (angle !== 0) [x, y] = turn(x, y, point, Math.cos(angle), Math.sin(angle));
+        const past = weights.elbow[index];
+        if (shorter > 0 && past > 0) {
+          // a forearm that points toward the viewer is seen shorter
+          const along = (x - elbow[0]) * axis[0] + (y - elbow[1]) * axis[1];
+          x -= axis[0] * along * shorter * past;
+          y -= axis[1] * along * shorter * past;
         }
-        y -= 5 * raised[right ? 1 : 0] * weights.shoulder[index];
-        place(positions, k, x, y, skin.shoulder[1]);
+        const hand = weights.wrist[index];
+        if (hand > 0 && wristTurn !== 0) {
+          const at = [wrist[0] - axis[0] * shorter * skin.foreLength * 0.68, wrist[1] - axis[1] * shorter * skin.foreLength * 0.68];
+          [x, y] = turn(x, y, at, Math.cos(hand * wristTurn), Math.sin(hand * wristTurn));
+        }
+        if (past > 0) [x, y] = turn(x, y, elbow, Math.cos(past * elbowTurn), Math.sin(past * elbowTurn));
+        const whole = weights.shoulder[index] * shoulderTurn;
+        if (whole !== 0) [x, y] = turn(x, y, shoulder, Math.cos(whole), Math.sin(whole));
+        y -= 5 * unit * raised[i];
+        place(positions, k, x, y, shoulderY);
       }
     }
   }
@@ -662,20 +759,22 @@ export class Avatar2DView {
     this.moveMouth(pose, delta);
     this.moveArms(pose, delta);
     if (this.paintFace(pose)) {
-      gl.bindTexture(gl.TEXTURE_2D, this.textures.face);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D, 0, Math.round(HEAD_BOX.x * this.scale), Math.round(HEAD_BOX.y * this.scale),
-        gl.RGBA, gl.UNSIGNED_BYTE, this.face,
-      );
+      gl.bindTexture(gl.TEXTURE_2D, this.layers.face.texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.face);
     }
     this.deform(pose, delta);
     gl.viewport(0, 0, this.width, this.height);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
     for (const name of LAYERS) {
-      gl.bindTexture(gl.TEXTURE_2D, this.textures[name]);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.positions[name]);
-      gl.drawElements(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_SHORT, 0);
+      const layer = this.layers[name];
+      gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+      gl.bindBuffer(gl.ARRAY_BUFFER, layer.uvBuffer);
+      gl.vertexAttribPointer(this.attributes.t, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, layer.positionBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, layer.positions);
+      gl.vertexAttribPointer(this.attributes.p, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, layer.indexBuffer);
+      gl.drawElements(gl.TRIANGLES, layer.count, gl.UNSIGNED_SHORT, 0);
     }
   }
 }

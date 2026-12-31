@@ -23,6 +23,7 @@ import { Avatar2DView } from "./avatar2d.js";
 import { createSpeechBubble } from "./speechBubble.js";
 import { createAvatarZoom } from "./avatarZoom.js";
 import { createAsmStream } from "./asmStream.js";
+import { createGesturePlanner } from "./gesture.js";
 import {
   VRMExpression,
   VRMExpressionMorphTargetBind,
@@ -699,6 +700,12 @@ const bubble = createSpeechBubble({
   toggle: document.getElementById("avatar-bubble-toggle"),
 });
 // The version of the page's files that this page was loaded with, as the bot first reports it.
+// Gestures that go with the words, made as the voice reaches them (see gesture.js). A pose that
+// was asked for by name keeps its arm.
+const gestures = createGesturePlanner({
+  make: (name, options) => view2d?.gesture(name, options),
+  relax: () => view2d?.relax(),
+});
 let loadedVersion = null;
 function connect() {
   const source = new EventSource("api/avatar/stream");
@@ -716,8 +723,13 @@ function connect() {
     setTimeout(() => {
       if (testing) return;
       showSpeech(speaking ? "speaking" : "quiet", speaking ? "発話中" : "待機中");
-      if (speaking) bubble.start(text);
-      else bubble.stop();
+      if (speaking) {
+        bubble.start(text);
+        gestures.start(text);
+      } else {
+        bubble.stop();
+        gestures.stop();
+      }
     }, delayMs);
   });
   // The lines pile up on the board also during the mouth test, so that none is lost.
@@ -734,7 +746,11 @@ function connect() {
   source.addEventListener("caption", (event) => {
     if (testing) return;
     const { chars } = JSON.parse(event.data);
-    setTimeout(() => { if (!testing) bubble.progress(chars); }, delayMs);
+    setTimeout(() => {
+      if (testing) return;
+      bubble.progress(chars);
+      gestures.progress(chars);
+    }, delayMs);
   });
   source.addEventListener("pose", (event) => {
     if (testing) return;
@@ -752,6 +768,7 @@ function connect() {
     if (!testing) {
       motion.reset();
       bubble.reset();
+      gestures.stop();
     }
     showSpeech("closed", "切断");
   };
@@ -818,6 +835,7 @@ if (view || view2d) {
     previous = now;
     // Keep the motion state current even while the panel is hidden, so it never jumps.
     const pose = motion.sample(now);
+    gestures.voice(pose.open, delta);
     if (!panel.hidden && stage.clientWidth > 0) {
       const shown = kind === "2d" ? view2d : view;
       shown?.render(pose, delta);
@@ -853,4 +871,4 @@ document.addEventListener("fullscreenchange", () => {
 });
 if (!panel.requestFullscreen) maximizeEl.hidden = true;
 
-window.noaAvatar = { motion, view, view2d, zoom, bubble, asm };
+window.noaAvatar = { motion, view, view2d, zoom, bubble, asm, gestures };

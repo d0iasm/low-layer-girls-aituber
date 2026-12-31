@@ -357,7 +357,7 @@ test("debug server serves the avatar model, its replacement, the scripts and the
     const script = await get(server.port, "/avatar.js");
     assert.equal(script.status, 200);
     assert.match(String(script.headers["content-type"]), /text\/javascript/);
-    for (const path of ["/speechBubble.js", "/avatarZoom.js", "/asmStream.js"]) {
+    for (const path of ["/speechBubble.js", "/avatarZoom.js", "/asmStream.js", "/gesture.js"]) {
       const module = await get(server.port, path);
       assert.equal(module.status, 200, path);
       assert.match(String(module.headers["content-type"]), /text\/javascript/);
@@ -381,7 +381,7 @@ test("debug server serves the avatar model, its replacement, the scripts and the
     const meta = JSON.parse((await get(server.port, "/avatar2d/meta.json")).body.toString()) as {
       parts: Record<string, unknown>;
     };
-    for (const name of ["legs", "body", "arms", "armsup", "face", "hair", ...Object.keys(meta.parts)]) {
+    for (const name of ["legs", "body", "armr", "arml", "face", "hair", ...Object.keys(meta.parts)]) {
       const part = await get(server.port, `/avatar2d/${name}.png`);
       assert.equal(part.status, 200, name);
       assert.equal(part.headers["content-type"], "image/png", name);
