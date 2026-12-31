@@ -150,6 +150,57 @@ test("mouth observer follows the played position and closes the mouth on a stall
   assert.equal(feed.hasSubscribers(), false);
 });
 
+test("mouth observer reports how much of the reply has been spoken, and stops where it is cut", async () => {
+  const text = "こんにちは、ノアです。😀";
+  const length = Array.from(text).length;
+  const run = async (finishAtMs: number | null): Promise<{ events: AvatarEvent[]; shown: number[] }> => {
+    const feed = createAvatarFeed();
+    const events: AvatarEvent[] = [];
+    let position: number | null = 0;
+    const observer = createMouthObserver({
+      feed,
+      getPositionMs: () => position,
+      tickMs: 2,
+      text,
+      leadInMs: 100,
+      estimateSpokenText: (value, ms) => Array.from(value).slice(0, Math.floor(ms / 100)).join(""),
+    });
+    // 100ms of lead-in and one second of voice.
+    observer.push(Buffer.alloc(48 * 1100 * 4));
+    observer.start();
+    assert.deepEqual(feed.caption, { text, chars: 0 });
+    // While the audio is still arriving, the length is unknown and the pace is a guess.
+    position = 350;
+    await sleep(6);
+    assert.deepEqual(feed.caption, { text, chars: 2 });
+    // A viewer that joins in the middle is told the text and how far it has got.
+    feed.subscribe((event) => events.push(event));
+    observer.complete?.();
+    for (position = 400; position <= (finishAtMs ?? 1100); position += 100) {
+      await sleep(5);
+    }
+    if (finishAtMs === null) {
+      position = null;
+      await sleep(5);
+    }
+    observer.end();
+    const shown = events.flatMap((event) => (event.type === "caption" ? [event.chars] : []));
+    assert.equal(feed.caption, null);
+    return { events, shown };
+  };
+
+  const whole = await run(null);
+  assert.deepEqual(whole.shown, [...whole.shown].sort((a, b) => a - b));
+  assert.ok(whole.shown.length >= 4);
+  assert.ok(whole.shown[0]! > 2 && whole.shown[0]! < length);
+  assert.equal(whole.shown.at(-1), length);
+  assert.deepEqual(whole.events.at(-1), { type: "speech", speaking: false });
+
+  // Interrupted after 0.5s of the one-second reply: about half of it was said, and it stays so.
+  const cut = await run(600);
+  assert.ok(cut.shown.at(-1)! >= length / 2 - 1 && cut.shown.at(-1)! <= length / 2 + 3, String(cut.shown));
+});
+
 test("avatar feed survives a listener that throws", () => {
   const feed = createAvatarFeed();
   const seen: AvatarEvent[] = [];
@@ -178,8 +229,9 @@ test("createVoiceSpeaker shows each reply to its observer in playback order", as
         played += (chunk as Buffer).length;
       }
     },
-    observeSpeech: (): SpeechObserver => ({
+    observeSpeech: (text): SpeechObserver => ({
       push: (chunk) => calls.push(`push ${chunk.length}/${chunk[0]}`),
+      complete: () => calls.push(`complete ${text}`),
       start: () => calls.push("start"),
       end: () => calls.push("end"),
     }),
@@ -193,6 +245,9 @@ test("createVoiceSpeaker shows each reply to its observer in playback order", as
     calls.filter((call) => call.startsWith("push")),
     ["push 3840/0", "push 40000/1", "push 8000/2"],
   );
+  assert.ok(calls.includes("complete hello"));
+  assert.ok(calls.indexOf("push 8000/2") < calls.indexOf("complete hello"));
+  calls.splice(calls.indexOf("complete hello"), 1);
   assert.deepEqual(
     calls.filter((call) => !call.startsWith("push")),
     ["start", "play", "end", "ended"],
@@ -302,6 +357,11 @@ test("debug server serves the avatar model, its replacement, the scripts and the
     const script = await get(server.port, "/avatar.js");
     assert.equal(script.status, 200);
     assert.match(String(script.headers["content-type"]), /text\/javascript/);
+    for (const path of ["/speechBubble.js", "/avatarZoom.js"]) {
+      const module = await get(server.port, path);
+      assert.equal(module.status, 200, path);
+      assert.match(String(module.headers["content-type"]), /text\/javascript/);
+    }
     for (const path of [
       "/vendor/three/build/three.module.js",
       "/vendor/three/build/three.core.js",
@@ -344,7 +404,8 @@ test("debug server serves the avatar model, its replacement, the scripts and the
     }
     assert.equal((await get(server.port, "/api/avatar/model", "POST")).status, 405);
 
-    feed.publish({ type: "speech", speaking: true });
+    feed.publish({ type: "speech", speaking: true, text: "やっほー" });
+    feed.publish({ type: "caption", chars: 2 });
     const received = await new Promise<string>((resolve, reject) => {
       let text = "";
       const req = request(
@@ -357,7 +418,7 @@ test("debug server serves the avatar model, its replacement, the scripts and the
         (response) => {
           response.on("data", (chunk: Buffer) => {
             text += chunk.toString();
-            if (text.includes("event: speech") && !text.includes("event: mouth")) {
+            if (text.includes("event: caption") && !text.includes("event: mouth")) {
               feed.publish({ type: "mouth", open: 0.5, vowels: [1, 0, 0, 0, 0] });
             }
             if (text.includes("event: mouth")) {
@@ -371,7 +432,10 @@ test("debug server serves the avatar model, its replacement, the scripts and the
       req.end();
     });
     // A page that connects in the middle of a reply learns that the AI is speaking.
-    assert.match(received, /^event: speech\ndata: {"speaking":true}\n\n/);
+    assert.match(
+      received,
+      /^event: speech\ndata: {"speaking":true,"text":"やっほー"}\n\nevent: caption\ndata: {"chars":2}\n\n/,
+    );
     assert.match(received, /event: mouth\ndata: {"open":0\.5,"vowels":\[1,0,0,0,0\]}\n\n/);
     await sleep(10);
     assert.equal(feed.hasSubscribers(), false);

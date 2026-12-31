@@ -74,11 +74,36 @@
   #avatar-canvas, #avatar-canvas-2d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   /* 2D（イラスト）と 3D（VRM）は同じ場所に重ね、選んだほうだけを見せる */
   body[data-avatar-kind="2d"] #avatar-canvas, body[data-avatar-kind="3d"] #avatar-canvas-2d { display: none; }
+  #avatar-view { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #avatar-stage { cursor: grab; touch-action: none; user-select: none; }
+  #avatar-stage[data-dragging] { cursor: grabbing; }
   #avatar-message {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     padding: 16px; text-align: center; color: var(--muted);
   }
   #avatar-message[hidden] { display: none; }
+  /* ふきだしは画面の配色に関係なく白地にする（透過表示で取り込んだときも読めるように） */
+  #avatar-stage { container-type: size; }
+  #avatar-bubble {
+    position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%);
+    width: max-content; max-width: 88%; padding: 0.55em 0.9em;
+    background: #ffffff; color: #1c2128; border: 2px solid #26324f; border-radius: 1em;
+    box-shadow: 0 3px 12px rgb(0 0 0 / 0.22);
+    font-size: clamp(13px, 4.4cqw, 40px); line-height: 1.45; font-weight: 600;
+  }
+  #avatar-bubble[hidden] { display: none; }
+  #avatar-bubble::before {
+    content: ""; position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%);
+    border: 0.55em solid transparent; border-bottom-color: #26324f; border-top-width: 0;
+  }
+  #avatar-bubble::after {
+    content: ""; position: absolute; left: 50%; bottom: calc(100% - 3px); transform: translateX(-50%);
+    border: 0.55em solid transparent; border-bottom-color: #ffffff; border-top-width: 0;
+  }
+  #avatar-bubble-text {
+    max-height: 4.35em; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap;
+  }
+  #avatar-bubble[data-state="done"] { opacity: 0.85; }
   #avatar-bar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px;
     border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
@@ -88,7 +113,9 @@
   #avatar-speech[data-state="speaking"]::before { background: var(--c-reply); }
   #avatar-speech[data-state="closed"]::before { background: var(--c-error); }
   #avatar-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-  #avatar-bar label { display: flex; align-items: center; gap: 6px; }
+  #avatar-bar label, #avatar-zoom { display: flex; align-items: center; gap: 6px; }
+  #avatar-zoom-value { min-width: 4ch; text-align: center; color: var(--text); }
+  #avatar-bar button:disabled { opacity: 0.45; cursor: default; }
   #avatar-bar input[type="range"] { width: 110px; }
   #avatar-bar button, #avatar-bar select {
     font: inherit; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px;
@@ -153,9 +180,14 @@
   <!-- アバター（web/debug/avatar.js）。ログのタブでは横に、アバターのタブでは全面に表示する -->
   <aside id="avatar-panel" aria-label="アバター">
     <div id="avatar-stage">
-      <canvas id="avatar-canvas"></canvas>
-      <canvas id="avatar-canvas-2d"></canvas>
+      <!-- 拡大と移動（web/debug/avatarZoom.js）は、この枠の大きさと位置を変える -->
+      <div id="avatar-view">
+        <canvas id="avatar-canvas"></canvas>
+        <canvas id="avatar-canvas-2d"></canvas>
+      </div>
       <div id="avatar-message" hidden></div>
+      <!-- 話している内容のふきだし（web/debug/speechBubble.js）。2D・3D のどちらの上にも重ねる -->
+      <div id="avatar-bubble" hidden><div id="avatar-bubble-text"></div></div>
     </div>
     <div id="avatar-bar">
       <span id="avatar-speech" data-state="quiet">接続中…</span>
@@ -167,6 +199,13 @@
         <input id="avatar-delay" type="range" min="0" max="500" step="10">
         <span id="avatar-delay-value"></span>
       </label>
+      <span id="avatar-zoom" title="ホイールで拡大・縮小、ドラッグで移動できます">拡大
+        <button id="avatar-zoom-out" type="button" aria-label="縮小">−</button>
+        <span id="avatar-zoom-value"></span>
+        <button id="avatar-zoom-in" type="button" aria-label="拡大">＋</button>
+        <button id="avatar-zoom-reset" type="button">元に戻す</button>
+      </span>
+      <label title="話している内容を、声に合わせてふきだしで表示します"><input id="avatar-bubble-toggle" type="checkbox" checked>ふきだし</label>
       <button id="avatar-test" type="button">口のテスト</button>
     </div>
   </aside>

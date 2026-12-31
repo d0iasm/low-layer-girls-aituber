@@ -38,6 +38,7 @@ import {
 import {
   createConversationResponder,
   createGeminiReplyGenerator,
+  estimateSpokenText,
   isSubstantiveUtterance,
   parseAttachmentNotes,
   type ConversationResponder,
@@ -835,9 +836,12 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       stopPlayback: () => playback.stop(),
       ...(avatarFeed
         ? {
-            observeSpeech: () =>
+            observeSpeech: (text) =>
               createMouthObserver({
                 feed: avatarFeed,
+                text,
+                leadInMs: config.ttsLeadInMs,
+                estimateSpokenText,
                 getPositionMs: () => playback.positionMs(),
                 // The avatar should open its mouth the same way at any playback volume.
                 gain: config.ttsVolumePercent > 0 ? 100 / config.ttsVolumePercent : 1,

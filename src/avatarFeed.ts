@@ -8,13 +8,19 @@ export const AVATAR_PLACEHOLDER_FILE = "placeholder.vrm";
 const MOUTH_TICK_MS = 20;
 // Ticks without playback progress (a stalled TTS stream) before the mouth closes.
 const STALLED_TICKS = 3;
+const CAPTION_TAIL_MS = 150;
 
 export type AvatarEvent =
-  | { type: "speech"; speaking: boolean }
-  | { type: "mouth"; open: number; vowels: number[] };
+  /** `text` is the reply being spoken, present when speaking starts. */
+  | { type: "speech"; speaking: boolean; text?: string }
+  | { type: "mouth"; open: number; vowels: number[] }
+  /** How many characters (code points) of the reply have been spoken so far. */
+  | { type: "caption"; chars: number };
 
 export interface AvatarFeed {
   readonly speaking: boolean;
+  /** The reply being spoken and how far it has got, for a viewer that joins in the middle. */
+  readonly caption: { text: string; chars: number } | null;
   publish(event: AvatarEvent): void;
   subscribe(listener: (event: AvatarEvent) => void): () => void;
   hasSubscribers(): boolean;
@@ -24,13 +30,20 @@ export interface AvatarFeed {
 export function createAvatarFeed(): AvatarFeed {
   const listeners = new Set<(event: AvatarEvent) => void>();
   let speaking = false;
+  let caption: { text: string; chars: number } | null = null;
   return {
     get speaking(): boolean {
       return speaking;
     },
+    get caption(): { text: string; chars: number } | null {
+      return caption;
+    },
     publish(event): void {
       if (event.type === "speech") {
         speaking = event.speaking;
+        caption = event.speaking && event.text !== undefined ? { text: event.text, chars: 0 } : null;
+      } else if (event.type === "caption" && caption) {
+        caption.chars = event.chars;
       }
       for (const listener of [...listeners]) {
         try {
@@ -59,6 +72,12 @@ export interface MouthObserverOptions {
   /** Gain that undoes the playback volume before the audio is analyzed. */
   gain?: number;
   tickMs?: number;
+  /** The reply's text, shown to viewers as it is spoken. */
+  text?: string;
+  /** Silence at the start of the audio, before the first word. */
+  leadInMs?: number;
+  /** Guesses the part of `text` spoken after `spokenMs`, while the reply's length is unknown. */
+  estimateSpokenText?: (text: string, spokenMs: number) => string;
 }
 
 const round = (value: number): number => Math.round(value * 1000) / 1000;
@@ -75,6 +94,35 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
   let lastPosition = -1;
   let stalledTicks = 0;
   let mouthOpen = false;
+  const textLength = options.text === undefined ? 0 : Array.from(options.text).length;
+  const leadInMs = options.leadInMs ?? 0;
+  let complete = false;
+  let captionChars = 0;
+  let playedMs = 0;
+
+  // The words are not timed, so they are spread evenly over the audio once its length is known.
+  const publishCaption = (position: number): void => {
+    if (textLength === 0) {
+      return;
+    }
+    playedMs = position;
+    const spokenMs = Math.max(0, position - leadInMs);
+    const voiceMs = track.durationMs - leadInMs;
+    let chars: number;
+    if (complete && voiceMs > 0) {
+      // The last frames are trailing silence: the sentence is out a little before the audio ends.
+      chars = Math.ceil((textLength * spokenMs) / Math.max(1, voiceMs - CAPTION_TAIL_MS));
+    } else {
+      const guess = options.estimateSpokenText?.(options.text ?? "", spokenMs);
+      chars = guess === undefined ? 0 : Array.from(guess).length;
+    }
+    // Never take back what was shown, and never run ahead of the text.
+    chars = Math.min(textLength, Math.max(captionChars, chars));
+    if (chars !== captionChars) {
+      captionChars = chars;
+      feed.publish({ type: "caption", chars });
+    }
+  };
 
   const publishMouth = (shape: MouthShape): void => {
     if (shape.open === 0 && !mouthOpen) {
@@ -85,11 +133,15 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
   };
 
   const tick = (): void => {
+    const position = options.getPositionMs();
+    if (position !== null) {
+      // Kept current even with nobody watching, so a viewer who joins now sees the words so far.
+      publishCaption(position);
+    }
     if (!feed.hasSubscribers()) {
       mouthOpen = false;
       return;
     }
-    const position = options.getPositionMs();
     if (position === null) {
       publishMouth(closedMouth());
       return;
@@ -103,11 +155,18 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
     push(pcm): void {
       track.push(pcm);
     },
+    complete(): void {
+      complete = true;
+    },
     start(): void {
       if (timer) {
         return;
       }
-      feed.publish({ type: "speech", speaking: true });
+      feed.publish({
+        type: "speech",
+        speaking: true,
+        ...(options.text === undefined ? {} : { text: options.text }),
+      });
       timer = setInterval(tick, options.tickMs ?? MOUTH_TICK_MS);
     },
     end(): void {
@@ -116,6 +175,10 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
       }
       clearInterval(timer);
       timer = null;
+      // A reply that played to its end has said everything; one that was cut off stops where it is.
+      if (complete && playedMs >= track.durationMs - 2 * CAPTION_TAIL_MS) {
+        publishCaption(track.durationMs);
+      }
       mouthOpen = true;
       publishMouth(closedMouth());
       feed.publish({ type: "speech", speaking: false });

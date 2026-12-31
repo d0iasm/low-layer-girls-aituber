@@ -20,6 +20,8 @@ import {
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { Avatar2DView } from "./avatar2d.js";
+import { createSpeechBubble } from "./speechBubble.js";
+import { createAvatarZoom } from "./avatarZoom.js";
 import {
   VRMExpression,
   VRMExpressionMorphTargetBind,
@@ -533,6 +535,16 @@ const delayEl = document.getElementById("avatar-delay");
 const delayOutEl = document.getElementById("avatar-delay-value");
 const testEl = document.getElementById("avatar-test");
 const kindEl = document.getElementById("avatar-kind");
+const viewEl = document.getElementById("avatar-view");
+const MAX_CANVAS_PIXELS = 3200;
+const zoom = createAvatarZoom({
+  stage,
+  content: viewEl,
+  zoomIn: document.getElementById("avatar-zoom-in"),
+  zoomOut: document.getElementById("avatar-zoom-out"),
+  reset: document.getElementById("avatar-zoom-reset"),
+  label: document.getElementById("avatar-zoom-value"),
+});
 
 // Each kind of avatar keeps its own message, and only the one on screen shows it.
 const messages = { "2d": "", "3d": "" };
@@ -645,15 +657,29 @@ function showSpeech(state, text) {
   speechEl.textContent = text;
 }
 let testing = false;
+// The bubble follows the same delay as the mouth, so the words appear when they are heard.
+const bubble = createSpeechBubble({
+  element: document.getElementById("avatar-bubble"),
+  textElement: document.getElementById("avatar-bubble-text"),
+  toggle: document.getElementById("avatar-bubble-toggle"),
+});
 function connect() {
   const source = new EventSource("api/avatar/stream");
   source.addEventListener("speech", (event) => {
     if (testing) return;
-    const { speaking } = JSON.parse(event.data);
+    const { speaking, text } = JSON.parse(event.data);
     motion.push({ type: "speech", speaking }, performance.now() + delayMs);
     setTimeout(() => {
-      if (!testing) showSpeech(speaking ? "speaking" : "quiet", speaking ? "発話中" : "待機中");
+      if (testing) return;
+      showSpeech(speaking ? "speaking" : "quiet", speaking ? "発話中" : "待機中");
+      if (speaking) bubble.start(text);
+      else bubble.stop();
     }, delayMs);
+  });
+  source.addEventListener("caption", (event) => {
+    if (testing) return;
+    const { chars } = JSON.parse(event.data);
+    setTimeout(() => { if (!testing) bubble.progress(chars); }, delayMs);
   });
   source.addEventListener("mouth", (event) => {
     if (testing) return;
@@ -662,7 +688,10 @@ function connect() {
   });
   source.onerror = () => {
     // EventSource reconnects by itself; until then nothing is known about the voice.
-    if (!testing) motion.reset();
+    if (!testing) {
+      motion.reset();
+      bubble.reset();
+    }
     showSpeech("closed", "切断");
   };
 }
@@ -678,7 +707,10 @@ testEl.addEventListener("click", () => {
   const order = [0, 1, 2, 3, 4];
   const syllableMs = 420;
   motion.push({ type: "speech", speaking: true }, start);
+  const sample = "あいうえお";
+  setTimeout(() => bubble.start(sample), 100);
   order.forEach((vowel, index) => {
+    setTimeout(() => bubble.progress(index + 1), 100 + index * syllableMs);
     for (let ms = 0; ms < syllableMs; ms += 20) {
       const envelope = ms < 300 ? Math.min(1, ms / 60) * (0.75 + 0.25 * Math.cos(ms / 50)) : 0;
       motion.push(
@@ -691,6 +723,7 @@ testEl.addEventListener("click", () => {
   motion.push({ type: "speech", speaking: false }, end);
   setTimeout(() => {
     testing = false;
+    bubble.stop();
     showSpeech("quiet", "待機中");
   }, end - performance.now() + 50);
 });
@@ -698,13 +731,18 @@ testEl.addEventListener("click", () => {
 // --- drawing
 if (view || view2d) {
   const fit = () => {
-    const ratio = Math.min(2, window.devicePixelRatio || 1);
-    const width = Math.round(stage.clientWidth * ratio);
-    const height = Math.round(stage.clientHeight * ratio);
+    // The canvases follow the zoomed element, so a magnified avatar is drawn with more pixels, up
+    // to a limit that keeps a large zoom from costing too much.
+    const ratio = Math.min(
+      Math.min(2, window.devicePixelRatio || 1),
+      MAX_CANVAS_PIXELS / Math.max(1, viewEl.clientWidth, viewEl.clientHeight),
+    );
+    const width = Math.round(viewEl.clientWidth * ratio);
+    const height = Math.round(viewEl.clientHeight * ratio);
     view?.resize(width, height);
     view2d?.resize(width, height);
   };
-  new ResizeObserver(fit).observe(stage);
+  new ResizeObserver(fit).observe(viewEl);
   fit();
   let previous = performance.now();
   let next = previous;
@@ -723,4 +761,4 @@ if (view || view2d) {
 }
 
 // For checks from the browser console and automated tests.
-window.noaAvatar = { motion, view, view2d };
+window.noaAvatar = { motion, view, view2d, zoom, bubble };

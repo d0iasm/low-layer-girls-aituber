@@ -93,6 +93,8 @@ export interface SpeechSynthesizer {
 export interface SpeechObserver {
   /** Every PCM chunk queued for playback (48kHz stereo, lead-in included), before it can play. */
   push(pcm48kStereo: Buffer): void;
+  /** The whole reply has been pushed, so its length is now known. Playback may still be going. */
+  complete?(): void;
   start(): void;
   end(): void;
 }
@@ -110,7 +112,7 @@ export interface VoiceSpeakerOptions {
   leadInMs?: number;
   stopPlayback?: () => void;
   /** Called once per reply. The observer must be cheap: it runs on the playback path. */
-  observeSpeech?: () => SpeechObserver;
+  observeSpeech?: (text: string) => SpeechObserver;
   /** `synthesisMs` is the time until enough audio was buffered to start. */
   onStart?: (text: string, synthesisMs: number) => void;
   /** `playedMs` is how long the reply had been playing, including the lead-in silence. */
@@ -297,7 +299,7 @@ interface BufferedSpeech {
 function bufferSpeech(
   chunks: AsyncIterable<Buffer>,
   leadInMs: number,
-  observe?: (chunk: Buffer) => void,
+  observe?: (chunk: Buffer | null) => void,
 ): BufferedSpeech {
   const stream = new Readable({ read() {} });
   // Failures before playback surface through `ready` or `stream.errored`.
@@ -327,6 +329,7 @@ function bufferSpeech(
           resolve(true);
         }
       }
+      observe?.(null);
       stream.push(null);
       resolve(bufferedBytes > 0);
     };
@@ -362,14 +365,16 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
       }
     };
     try {
-      observer = options.observeSpeech?.() ?? null;
+      observer = options.observeSpeech?.(text) ?? null;
     } catch {
       observer = null;
     }
     const speech = bufferSpeech(
       options.synthesizer.synthesize(text, signal),
       options.leadInMs ?? 0,
-      observer ? (chunk) => observe((current) => current.push(chunk)) : undefined,
+      observer
+        ? (chunk) => observe((current) => (chunk ? current.push(chunk) : current.complete?.()))
+        : undefined,
     );
     try {
       const hasAudio = await speech.ready;
