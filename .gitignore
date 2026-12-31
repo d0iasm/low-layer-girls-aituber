@@ -13,3 +13,4 @@ avatar/*
 !avatar/README.md
 memory/*
 !memory/README.md
+.state/
