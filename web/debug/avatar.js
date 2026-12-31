@@ -809,19 +809,16 @@ const asm = createAsmStream({
   toggle: document.getElementById("avatar-asm-toggle"),
 });
 
-// --- maximize: the panel alone on the whole screen, with its controls. Esc or the button returns.
+// --- full screen: the panel alone on the whole screen, with its controls. Esc or the button returns.
 const maximizeEl = document.getElementById("avatar-maximize");
 function toggleMaximize() {
   if (document.fullscreenElement) void document.exitFullscreen();
   else void panel.requestFullscreen?.().catch(() => {});
 }
 maximizeEl.addEventListener("click", toggleMaximize);
-stage.addEventListener("dblclick", (event) => {
-  if (!event.target.closest("#avatar-tools")) toggleMaximize();
-});
 document.addEventListener("fullscreenchange", () => {
   const on = document.fullscreenElement === panel;
-  maximizeEl.textContent = on ? "元の大きさに戻す" : "最大化";
+  maximizeEl.textContent = on ? "全画面を終了" : "全画面";
   maximizeEl.setAttribute("aria-pressed", String(on));
 });
 if (!panel.requestFullscreen) maximizeEl.hidden = true;
