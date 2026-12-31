@@ -443,3 +443,36 @@ test("a result that could not be said yet is offered again with the next utteran
   assert.doesNotMatch(String(inputs.at(-1)), /まだ 2 人に伝えていない|今すること/);
   responder.stop();
 });
+
+test("an answer from search snippets alone is questioned once", async () => {
+  const inputs: ReplyInput[] = [];
+  const opened: string[] = [];
+  const site: FakeSite = {
+    "https://search.example/?q=node%20lts": { title: "検索結果", text: "Node.js v22 が LTS[L1]", links: ["https://nodejs.example/releases"] },
+    "https://nodejs.example/releases": { title: "Releases", text: "v26 LTS 2026-10-20" },
+  };
+  const run = async (script: string[]) => {
+    inputs.length = 0;
+    return createWebResearcher({
+      launcher: fakeLauncher(site, opened),
+      generator: {
+        async generate(input) {
+          inputs.push(input);
+          return script.shift() ?? null;
+        },
+      },
+      searchUrl: "https://search.example/?q={query}",
+    }).run("Node.js の最新の LTS");
+  };
+  // Something that changes with time: the model goes on to open the source.
+  const checked = await run(["SEARCH node lts", "DONE v22 が LTS", "OPEN L1", "DONE 最新の LTS は v26（nodejs.example、2026-10-20）"]);
+  assert.equal(checked.summary, "最新の LTS は v26（nodejs.example、2026-10-20）");
+  assert.match(String(inputs[0]), /今日の日付（日本時間）: \d{4}年/);
+  assert.match(String(inputs[2]), /DONE → まだ終わっていない。検索結果の抜粋だけ/);
+  // Something that does not change: repeating the answer ends the run, and it is asked only once.
+  const repeated = await run(["SEARCH node lts", "DONE 変わらない答え", "DONE 変わらない答え"]);
+  assert.deepEqual([repeated.ok, repeated.summary, inputs.length], [true, "変わらない答え", 3]);
+  // An answer read from an opened page is not questioned.
+  const direct = await run(["OPEN https://nodejs.example/releases", "DONE v26"]);
+  assert.deepEqual([direct.summary, inputs.length], ["v26", 2]);
+});
