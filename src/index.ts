@@ -1,7 +1,8 @@
 import "dotenv/config";
 import { dirname, resolve } from "node:path";
 import { loadConfig, redactConfigValues, type AppConfig } from "./config.js";
-import { AVATAR_PLACEHOLDER_FILE, createAvatarFeed } from "./avatarFeed.js";
+import { createAsmStream, type AsmStream } from "./asmStream.js";
+import { AVATAR_PLACEHOLDER_FILE, AVATAR_STATE_FILE, createAvatarFeed } from "./avatarFeed.js";
 import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
 import { startDebugServer, type DebugServerHandle } from "./debugServer.js";
 import { startBot } from "./discord.js";
@@ -13,6 +14,7 @@ let loadedConfig: AppConfig | undefined;
 const debugLogStore = createDebugLogStore();
 installConsoleCapture(debugLogStore);
 const avatarFeed = createAvatarFeed();
+let asmStream: AsmStream | undefined;
 
 async function startDebugView(config: AppConfig): Promise<DebugServerHandle | undefined> {
   if (config.debugWebPort === 0) {
@@ -25,6 +27,7 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
       port: config.debugWebPort,
       avatar: {
         feed: avatarFeed,
+        ...(asmStream ? { asm: asmStream } : {}),
         // The stand-in is used only until the real model file exists.
         modelPaths: [modelPath, resolve(dirname(modelPath), AVATAR_PLACEHOLDER_FILE)],
       },
@@ -42,8 +45,15 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
 async function main(): Promise<void> {
   const config = loadConfig();
   loadedConfig = config;
+  // Without the debug view there is no avatar, and so no stage effect to tell the AI about.
+  if (config.debugWebPort !== 0) {
+    asmStream = createAsmStream({
+      feed: avatarFeed,
+      statePath: resolve(dirname(resolve(config.avatarVrmPath)), AVATAR_STATE_FILE),
+    });
+  }
   const debugServer = await startDebugView(config);
-  const bot = await startBot(config, { avatarFeed });
+  const bot = await startBot(config, { avatarFeed, ...(asmStream ? { asmStream } : {}) });
 
   let exiting = false;
   const handleSignal = (signal: NodeJS.Signals): void => {

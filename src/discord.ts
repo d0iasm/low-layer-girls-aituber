@@ -5,6 +5,7 @@ import {
   joinVoiceChannel,
   type VoiceConnection,
 } from "@discordjs/voice";
+import type { AsmStream } from "./asmStream.js";
 import { createMouthObserver, type AvatarFeed } from "./avatarFeed.js";
 import {
   ApplicationFlags,
@@ -304,10 +305,13 @@ export function loadSystemPrompt(characterPromptPath: string, replyPromptPath: s
 export interface BotOptions {
   /** Receives the mouth movement of each reply as it plays, for the avatar in the debug view. */
   avatarFeed?: AvatarFeed;
+  /** The assembly code effect of the avatar: the AI is told about it and may switch it. */
+  asmStream?: AsmStream;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
   const avatarFeed = options.avatarFeed;
+  const asmStream = options.asmStream;
   let configuredLogChannel: GuildBasedChannel | null = null;
   let lastVoiceLogChannel: VoiceBasedChannel | null = null;
   let lastSendChannelId: string | null = null;
@@ -842,6 +846,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
                 text,
                 leadInMs: config.ttsLeadInMs,
                 estimateSpokenText,
+                ...(asmStream ? { asm: asmStream } : {}),
                 getPositionMs: () => playback.positionMs(),
                 // The avatar should open its mouth the same way at any playback volume.
                 gain: config.ttsVolumePercent > 0 ? 100 / config.ttsVolumePercent : 1,
@@ -906,6 +911,15 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
           }
         });
       },
+      ...(asmStream
+        ? {
+            getStageStatus: () => asmStream.describe(),
+            onStageRequest: (request: { asm: boolean }) => {
+              const changed = asmStream.setEnabled(request.asm);
+              log("STAGE", `assembly effect ${request.asm ? "on" : "off"}${changed ? "" : " (already)"}`);
+            },
+          }
+        : {}),
       onReply: (reply, generationMs) => {
         replyMs = generationMs;
         speaker.speak(reply);

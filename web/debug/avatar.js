@@ -711,6 +711,12 @@ function connect() {
       else bubble.stop();
     }, delayMs);
   });
+  source.addEventListener("asm", (event) => {
+    if (testing) return;
+    const { line } = JSON.parse(event.data);
+    setTimeout(() => { if (!testing) asm.emit(line, motion.pose.open); }, delayMs);
+  });
+  source.addEventListener("effects", (event) => asm.setEnabled(JSON.parse(event.data).asm));
   source.addEventListener("caption", (event) => {
     if (testing) return;
     const { chars } = JSON.parse(event.data);
@@ -733,6 +739,7 @@ function connect() {
 connect();
 
 // --- a mouth test that needs no speech from the bot: あ い う え お
+const TEST_LINES = ["push rbp", "mov rbp, rsp", "xor eax, eax", "pop rbp", "ret"];
 testEl.addEventListener("click", () => {
   if (testing) return;
   testing = true;
@@ -746,6 +753,7 @@ testEl.addEventListener("click", () => {
   setTimeout(() => bubble.start(sample), 100);
   order.forEach((vowel, index) => {
     setTimeout(() => bubble.progress(index + 1), 100 + index * syllableMs);
+    setTimeout(() => asm.emit(TEST_LINES[index]), 180 + index * syllableMs);
     for (let ms = 0; ms < syllableMs; ms += 20) {
       const envelope = ms < 300 ? Math.min(1, ms / 60) * (0.75 + 0.25 * Math.cos(ms / 50)) : 0;
       motion.push(
@@ -796,7 +804,7 @@ if (view || view2d) {
       // The bubble sits on the chest of whichever avatar is shown, in the zoomed element, so it
       // stays there through zooming and dragging. The resting place, not the sway, to stay readable.
       bubble.place(shown?.chestAnchor?.() ?? null, stage);
-      asm.update(now, shown?.mouthAnchor?.() ?? null, pose.open);
+      asm.place(shown?.mouthAnchor?.() ?? null);
     }
   };
   requestAnimationFrame(draw);

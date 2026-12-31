@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AsmStream } from "./asmStream.js";
 import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
 
@@ -34,6 +35,8 @@ const SSE_KEEPALIVE_MS = 20_000;
 
 export interface DebugAvatarOptions {
   feed: AvatarFeed;
+  /** The assembly code effect, switched from the page through `/api/avatar/effects`. */
+  asm?: AsmStream;
   /** Candidate VRM files in order of preference; the first one that exists is shown. */
   modelPaths: string[];
   scriptPath?: string;
@@ -75,6 +78,47 @@ function resolveVendorFiles(): Map<string, string> {
     // Without the packages the avatar panel reports that it cannot load; logs still work.
   }
   return files;
+}
+
+const MAX_POST_BYTES = 1024;
+
+/**
+ * A page of another site can make the browser send a simple POST here. Requiring JSON (which a
+ * cross-site form cannot send without a preflight we never answer) and, when the browser names
+ * it, our own origin keeps such requests out.
+ */
+function isSameOriginJsonPost(request: IncomingMessage): boolean {
+  if (!/^application\/json\b/i.test(request.headers["content-type"] ?? "")) {
+    return false;
+  }
+  const origin = request.headers.origin;
+  if (origin === undefined) {
+    return true;
+  }
+  try {
+    return isAllowedHostHeader(new URL(origin).host);
+  } catch {
+    return false;
+  }
+}
+
+function readSmallBody(request: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    request.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_POST_BYTES) {
+        // Keep draining so that the refusal can still be answered, but store nothing more.
+        chunks.length = 0;
+        reject(new Error("body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("error", reject);
+  });
 }
 
 interface AvatarModelFile {
@@ -220,7 +264,28 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
     ],
   ]);
 
+  // The few things the page may change. Everything else is read-only.
+  const postRoutes = new Map<string, RouteHandler>();
   const avatar = options.avatar;
+  const asm = avatar?.asm;
+  if (asm) {
+    postRoutes.set("/api/avatar/effects", async ({ request, response }) => {
+      let body: unknown;
+      try {
+        body = JSON.parse(await readSmallBody(request));
+      } catch {
+        sendText(response, 400, "bad request");
+        return;
+      }
+      const wanted = (body as { asm?: unknown } | null)?.asm;
+      if (typeof wanted !== "boolean") {
+        sendText(response, 400, "bad request");
+        return;
+      }
+      asm.setEnabled(wanted);
+      sendJson(response, 200, { asm: asm.enabled });
+    });
+  }
   if (avatar) {
     const javascript = "text/javascript; charset=utf-8";
     routes.set("/avatar.js", ({ response }) =>
@@ -285,6 +350,9 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
       if (caption && caption.chars > 0) {
         write({ type: "caption", chars: caption.chars });
       }
+      if (avatar.feed.effects) {
+        write({ type: "effects", ...avatar.feed.effects });
+      }
       const unsubscribe = avatar.feed.subscribe(write);
       const keepalive = setInterval(() => response.write(": keepalive\n\n"), SSE_KEEPALIVE_MS);
       const close = (): void => {
@@ -303,12 +371,16 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
       sendText(response, 403, "forbidden");
       return;
     }
-    if (request.method !== "GET") {
+    const url = new URL(request.url ?? "/", `http://${DEBUG_WEB_HOST}`);
+    const handler = (request.method === "POST" ? postRoutes : routes).get(url.pathname);
+    if (request.method !== "GET" && !(request.method === "POST" && handler)) {
       sendText(response, 405, "method not allowed");
       return;
     }
-    const url = new URL(request.url ?? "/", `http://${DEBUG_WEB_HOST}`);
-    const handler = routes.get(url.pathname);
+    if (request.method === "POST" && !isSameOriginJsonPost(request)) {
+      sendText(response, 403, "forbidden");
+      return;
+    }
     if (!handler) {
       sendText(response, 404, "not found");
       return;

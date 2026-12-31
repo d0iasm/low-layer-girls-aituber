@@ -1,9 +1,12 @@
+import type { AsmStream } from "./asmStream.js";
 import type { SpeechObserver } from "./speaker.js";
 import { closedMouth, createSpeechTrack, type MouthShape } from "./speechShape.js";
 
 export const DEFAULT_AVATAR_VRM_PATH = "avatar/noa.vrm";
 /** Stand-in model next to the real one, shown until the real one exists. */
 export const AVATAR_PLACEHOLDER_FILE = "placeholder.vrm";
+/** Keeps the choices made for the avatar (which effects are on) across restarts. */
+export const AVATAR_STATE_FILE = "state.json";
 
 const MOUTH_TICK_MS = 20;
 // Ticks without playback progress (a stalled TTS stream) before the mouth closes.
@@ -15,12 +18,18 @@ export type AvatarEvent =
   | { type: "speech"; speaking: boolean; text?: string }
   | { type: "mouth"; open: number; vowels: number[] }
   /** How many characters (code points) of the reply have been spoken so far. */
-  | { type: "caption"; chars: number };
+  | { type: "caption"; chars: number }
+  /** A line of assembly code comes out of the mouth. */
+  | { type: "asm"; line: string }
+  /** Which stage effects are switched on. */
+  | { type: "effects"; asm: boolean };
 
 export interface AvatarFeed {
   readonly speaking: boolean;
   /** The reply being spoken and how far it has got, for a viewer that joins in the middle. */
   readonly caption: { text: string; chars: number } | null;
+  /** The last reported state of the stage effects, or null before any report. */
+  readonly effects: { asm: boolean } | null;
   publish(event: AvatarEvent): void;
   subscribe(listener: (event: AvatarEvent) => void): () => void;
   hasSubscribers(): boolean;
@@ -31,7 +40,11 @@ export function createAvatarFeed(): AvatarFeed {
   const listeners = new Set<(event: AvatarEvent) => void>();
   let speaking = false;
   let caption: { text: string; chars: number } | null = null;
+  let effects: { asm: boolean } | null = null;
   return {
+    get effects(): { asm: boolean } | null {
+      return effects;
+    },
     get speaking(): boolean {
       return speaking;
     },
@@ -44,6 +57,8 @@ export function createAvatarFeed(): AvatarFeed {
         caption = event.speaking && event.text !== undefined ? { text: event.text, chars: 0 } : null;
       } else if (event.type === "caption" && caption) {
         caption.chars = event.chars;
+      } else if (event.type === "effects") {
+        effects = { asm: event.asm };
       }
       for (const listener of [...listeners]) {
         try {
@@ -78,6 +93,8 @@ export interface MouthObserverOptions {
   leadInMs?: number;
   /** Guesses the part of `text` spoken after `spokenMs`, while the reply's length is unknown. */
   estimateSpokenText?: (text: string, spokenMs: number) => string;
+  /** The assembly code effect; its lines come out while the mouth moves. */
+  asm?: AsmStream;
 }
 
 const round = (value: number): number => Math.round(value * 1000) / 1000;
@@ -89,6 +106,7 @@ const round = (value: number): number => Math.round(value * 1000) / 1000;
  */
 export function createMouthObserver(options: MouthObserverOptions): SpeechObserver {
   const { feed } = options;
+  const tickMs = options.tickMs ?? MOUTH_TICK_MS;
   const track = createSpeechTrack(options.gain === undefined ? {} : { gain: options.gain });
   let timer: NodeJS.Timeout | null = null;
   let lastPosition = -1;
@@ -148,7 +166,11 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
     }
     stalledTicks = position === lastPosition ? stalledTicks + 1 : 0;
     lastPosition = position;
-    publishMouth(stalledTicks >= STALLED_TICKS ? closedMouth() : track.shapeAt(position));
+    const shape = stalledTicks >= STALLED_TICKS ? closedMouth() : track.shapeAt(position);
+    publishMouth(shape);
+    for (const line of options.asm?.advance(shape.open, tickMs) ?? []) {
+      feed.publish({ type: "asm", line });
+    }
   };
 
   return {
@@ -167,7 +189,7 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
         speaking: true,
         ...(options.text === undefined ? {} : { text: options.text }),
       });
-      timer = setInterval(tick, options.tickMs ?? MOUTH_TICK_MS);
+      timer = setInterval(tick, tickMs);
     },
     end(): void {
       if (!timer) {
