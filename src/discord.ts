@@ -30,6 +30,7 @@ import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed, type ChatContentPart } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
+import type { ContextView } from "./contextView.js";
 import {
   MAX_UPLOAD_BYTES,
   createGeminiFileWriter,
@@ -40,6 +41,7 @@ import {
 import {
   createConversationResponder,
   createGeminiReplyGenerator,
+  fetchInputTokenLimit,
   estimateSpokenText,
   isSubstantiveUtterance,
   type ConversationEvent,
@@ -312,11 +314,14 @@ export interface BotOptions {
   asmStream?: AsmStream;
   /** The restart that began this run, so that the AI knows about it. */
   restartEvent?: ConversationEvent;
+  /** Records what each reply was generated from, for the debug view. */
+  contextView?: ContextView;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
   const avatarFeed = options.avatarFeed;
   const asmStream = options.asmStream;
+  const contextView = options.contextView;
   let configuredLogChannel: GuildBasedChannel | null = null;
   let lastVoiceLogChannel: VoiceBasedChannel | null = null;
   let lastSendChannelId: string | null = null;
@@ -384,7 +389,29 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     model: config.geminiTtsModel,
     voice: config.geminiTtsVoice,
     volume: config.ttsVolumePercent / 100,
+    ...(contextView ? { recordCall: (call) => contextView.beginSpeech(call) } : {}),
   });
+  if (contextView) {
+    contextView.configure({
+      model: config.geminiReplyModel,
+      systemSections: [
+        { key: "character", label: config.characterPromptPath, text: characterPrompt },
+        // The system instruction is the two files joined by a blank line.
+        {
+          key: "system",
+          label: config.replyPromptPath,
+          text: systemPrompt.slice(characterPrompt.length).trimStart(),
+        },
+      ],
+    });
+    // Asked once, beside everything else: the view shows no share of the limit until it is known.
+    void fetchInputTokenLimit(config.geminiApiKey, config.geminiReplyModel)
+      .then((inputTokenLimit) => contextView.configure({ inputTokenLimit }))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log("WARN", `could not read the input token limit of the reply model: ${message}`);
+      });
+  }
   await registerGuildCommands(config, log);
 
   let canReadAllPosts = false;
@@ -908,6 +935,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       getFloorSilenceMs: () => floorDetector.getSilenceMs(),
       quietGapMs: config.voiceQuietGapMs,
       chatContext,
+      ...(contextView ? { contextView } : {}),
       onChatLookStart: () => {
         speaker.speak(CHAT_LOOK_FILLER);
       },

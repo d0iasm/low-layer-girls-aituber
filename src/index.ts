@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { loadConfig, redactConfigValues, type AppConfig } from "./config.js";
 import { createAsmStream, type AsmStream } from "./asmStream.js";
 import { AVATAR_PLACEHOLDER_FILE, AVATAR_STATE_FILE, createAvatarFeed } from "./avatarFeed.js";
+import { createContextView, type ContextView } from "./contextView.js";
 import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
 import { startDebugServer, type DebugServerHandle } from "./debugServer.js";
 import { startBot } from "./discord.js";
@@ -21,6 +22,7 @@ const debugLogStore = createDebugLogStore();
 installConsoleCapture(debugLogStore);
 const avatarFeed = createAvatarFeed();
 let asmStream: AsmStream | undefined;
+let contextView: ContextView | undefined;
 
 async function startDebugView(config: AppConfig): Promise<DebugServerHandle | undefined> {
   if (config.debugWebPort === 0) {
@@ -31,6 +33,7 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
     const server = await startDebugServer({
       store: debugLogStore,
       port: config.debugWebPort,
+      ...(contextView ? { context: contextView } : {}),
       avatar: {
         feed: avatarFeed,
         ...(asmStream ? { asm: asmStream } : {}),
@@ -53,6 +56,8 @@ async function main(): Promise<void> {
   loadedConfig = config;
   // Without the debug view there is no avatar, and so no stage effect to tell the AI about.
   if (config.debugWebPort !== 0) {
+    // Only the debug view reads it, so without the view nothing is recorded.
+    contextView = createContextView({ redact: (text) => redactConfigValues(text, config) });
     asmStream = createAsmStream({
       feed: avatarFeed,
       statePath: resolve(dirname(resolve(config.avatarVrmPath)), AVATAR_STATE_FILE),
@@ -73,6 +78,7 @@ async function main(): Promise<void> {
     avatarFeed,
     ...(asmStream ? { asmStream } : {}),
     restartEvent: { at: restartLog.event.at, text: restartText },
+    ...(contextView ? { contextView } : {}),
   });
 
   let exiting = false;
