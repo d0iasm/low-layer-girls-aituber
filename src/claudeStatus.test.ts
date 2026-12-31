@@ -107,7 +107,7 @@ test("only the newest few tasks are shown", () => {
 test("the section sits before the conversation log and is marked as not an instruction", () => {
   const entry = { speakerName: "hikalium", text: "Claudeは今何してるの？", timestamp: NOW };
   const sections = buildConversationPromptSections(
-    [entry], [entry], NOW, null, 450, undefined, null, undefined, undefined, undefined, null,
+    [entry], [entry], NOW, null, 450, undefined, null, undefined, undefined, undefined, null, undefined, undefined, undefined,
     "- 「A」: 作業中（更新 1 分以内）",
   );
   const keys = sections.map((section) => section.key);

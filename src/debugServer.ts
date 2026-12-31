@@ -11,6 +11,7 @@ import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
 import type { ClaudeStatus } from "./claudeStatus.js";
 import type { ContextView } from "./contextView.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
+import type { BrowserMonitor } from "./webResearch.js";
 
 export const DEFAULT_DEBUG_WEB_PORT = 8787;
 /** The debug view shows conversation content, so it is only ever served on loopback. */
@@ -23,7 +24,7 @@ const DEFAULT_AVATAR_SCRIPT_PATH = fileURLToPath(
 );
 // The 2D avatar: its script and the parts cut from the illustration. A fixed table, like the
 // vendor files: no part of a request path is ever used to build a file path.
-const AVATAR_2D_PARTS = ["body", "arms", "head", "blink", "happy", "nomouth"];
+const AVATAR_2D_PARTS = ["legs", "body", "arms", "armsup", "face", "hair", "blink", "happy", "nomouth"];
 const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type: string]> = [
   ["/avatar2d.js", "avatar2d.js", "text/javascript; charset=utf-8"],
   ["/speechBubble.js", "speechBubble.js", "text/javascript; charset=utf-8"],
@@ -60,6 +61,8 @@ export interface DebugServerOptions {
   pagePath?: string;
   /** Adds the avatar panel's routes. */
   avatar?: DebugAvatarOptions;
+  /** Adds the browser panel's routes: what the AI's browser is doing and its last screenshot. */
+  browser?: BrowserMonitor;
   /** Adds the context tab's routes: what the models were given for the newest reply. */
   context?: ContextView;
   /** Adds the Claude tab's route: what the Claude sessions working on the project are doing. */
@@ -296,6 +299,24 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
     ],
   ]);
 
+  const browser = options.browser;
+  routes.set("/api/browser/state", ({ response }) => {
+    sendJson(response, 200, browser ? { available: true, ...browser.snapshot() } : { available: false });
+  });
+  routes.set("/api/browser/screenshot", ({ response }) => {
+    const shot = browser?.screenshot();
+    if (!shot) {
+      sendText(response, 404, "no screenshot");
+      return;
+    }
+    response.writeHead(200, {
+      "content-type": "image/jpeg",
+      "content-length": shot.bytes.length,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    response.end(shot.bytes);
+  });
   const context = options.context;
   if (context) {
     // The context tab on a page of its own, for a separate browser tab or window.

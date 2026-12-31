@@ -189,6 +189,22 @@
   body[data-tab="avatar"] .toolbar, body[data-tab="avatar"] #log-pane,
   body[data-tab="avatar"] #side-toggle { display: none; }
   body[data-tab="avatar"] #avatar-panel { flex: 1; width: auto !important; }
+  /* The browser tab: what the AI's browser has open. */
+  #browser-panel { display: none; flex: 1; min-width: 0; overflow: auto; padding: 12px 16px; }
+  body[data-tab="browser"] #browser-panel { display: block; }
+  body[data-tab="browser"] .toolbar, body[data-tab="browser"] #log-pane,
+  body[data-tab="browser"] #side-toggle, body[data-tab="browser"] #avatar-panel,
+  body[data-tab="browser"] #avatar-splitter { display: none; }
+  #browser-status { font-weight: 600; }
+  #browser-status[data-state="working"] { color: var(--accent); }
+  #browser-meta { margin: 6px 0 10px; color: var(--muted); overflow-wrap: anywhere; }
+  #browser-meta b { color: var(--text); font-weight: 600; }
+  #browser-shot {
+    display: block; max-width: min(100%, 1280px); border: 1px solid var(--line); border-radius: 6px;
+    background: var(--panel);
+  }
+  #browser-steps { margin: 10px 0 0; padding-left: 1.4em; overflow-wrap: anywhere; }
+  #browser-result { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   /* コンテキストのタブ（web/debug/contextView.js）は、ログもアバターも出さずに全面を使う */
   body:not([data-tab="context"]) #context-panel { display: none; }
   body[data-tab="context"] .toolbar, body[data-tab="context"] #log-pane,
@@ -247,6 +263,7 @@
   <nav role="tablist">
     <button role="tab" data-tab="log" aria-selected="true">ログ</button>
     <button role="tab" data-tab="avatar" aria-selected="false">アバター</button>
+    <button role="tab" data-tab="browser" aria-selected="false">ブラウザ</button>
     <button role="tab" data-tab="context" aria-selected="false">コンテキスト</button>
     <button role="tab" data-tab="claude" aria-selected="false">Claude</button>
   </nav>
@@ -316,6 +333,14 @@
       <button id="avatar-test" type="button">口のテスト</button>
     </div>
   </aside>
+  <!-- ノアのブラウザが今開いているページ。1 秒ごとに状態を読み直す -->
+  <div id="browser-panel">
+    <div id="browser-status">読み込み中…</div>
+    <div id="browser-meta"></div>
+    <img id="browser-shot" alt="ノアのブラウザが開いているページの画面" hidden>
+    <ol id="browser-steps"></ol>
+    <div id="browser-result" hidden></div>
+  </div>
   <!-- 最新の返答の生成でモデルに渡した内容（web/debug/contextView.js）。/context で単独のページとしても開ける -->
   <section id="context-panel" aria-label="コンテキスト"></section>
   <section id="claude-panel" aria-label="Claude の作業状況">
@@ -614,6 +639,63 @@ setInterval(refreshClaudeStatus, 3000);
 for (const button of tabButtons) button.addEventListener("click", refreshClaudeStatus);
 document.addEventListener("visibilitychange", refreshClaudeStatus);
 refreshClaudeStatus();
+</script>
+<script>
+"use strict";
+// The browser tab. It only reads: the state every second while the tab is shown, and the
+// screenshot whenever its number changes.
+(() => {
+  const statusEl = document.getElementById("browser-status");
+  const metaEl = document.getElementById("browser-meta");
+  const shotEl = document.getElementById("browser-shot");
+  const stepsEl = document.getElementById("browser-steps");
+  const resultEl = document.getElementById("browser-result");
+  let shownShot = 0;
+  const line = (label, value) => {
+    const row = document.createElement("div");
+    const name = document.createElement("b");
+    name.textContent = label + ": ";
+    row.append(name, value);
+    return row;
+  };
+  async function refresh() {
+    if (document.body.dataset.tab !== "browser" || document.hidden) return;
+    let state;
+    try {
+      const response = await fetch("/api/browser/state");
+      state = await response.json();
+    } catch {
+      statusEl.textContent = "Bot に接続できません";
+      return;
+    }
+    if (!state.available) {
+      statusEl.textContent = "ブラウザは使えません（Chrome が見つからないか、オフに設定されています）";
+      statusEl.dataset.state = "off";
+      return;
+    }
+    statusEl.dataset.state = state.status;
+    statusEl.textContent = state.status === "working" ? "調べている途中" : state.task ? "待機中（下は最後に調べたもの）" : "待機中（まだ何も調べていません）";
+    metaEl.replaceChildren(
+      ...(state.task ? [line("頼まれたこと", state.task)] : []),
+      ...(state.url ? [line("開いているページ", (state.title ? state.title + " " : "") + state.url)] : []),
+    );
+    stepsEl.replaceChildren(...state.steps.map((step) => {
+      const item = document.createElement("li");
+      item.textContent = new Date(step.at).toLocaleTimeString("ja-JP") + " " + step.text;
+      return item;
+    }));
+    resultEl.hidden = !state.result;
+    if (state.result) resultEl.textContent = (state.result.ok ? "結果: " : "調べられなかった: ") + state.result.summary;
+    if (state.shot !== shownShot) {
+      shownShot = state.shot;
+      shotEl.hidden = state.shot === 0;
+      if (state.shot !== 0) shotEl.src = "/api/browser/screenshot?v=" + state.shot;
+    }
+  }
+  setInterval(refresh, 1000);
+  for (const button of document.querySelectorAll('nav [role="tab"]')) button.addEventListener("click", () => setTimeout(refresh, 0));
+  refresh();
+})();
 </script>
 </body>
 </html>

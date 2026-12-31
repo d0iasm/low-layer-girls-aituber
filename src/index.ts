@@ -15,6 +15,7 @@ import {
   startRestartLog,
 } from "./restartLog.js";
 import { formatLogLine } from "./voiceLogger.js";
+import { createBrowserMonitor } from "./webResearch.js";
 
 let loadedConfig: AppConfig | undefined;
 
@@ -23,6 +24,7 @@ const debugLogStore = createDebugLogStore();
 installConsoleCapture(debugLogStore);
 const avatarFeed = createAvatarFeed();
 let asmStream: AsmStream | undefined;
+const browserMonitor = createBrowserMonitor();
 let contextView: ContextView | undefined;
 let claudeStatus: ClaudeStatus | undefined;
 
@@ -35,6 +37,7 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
     const server = await startDebugServer({
       store: debugLogStore,
       port: config.debugWebPort,
+      ...(config.browserExecutablePath === null ? {} : { browser: browserMonitor }),
       ...(contextView ? { context: contextView } : {}),
       ...(claudeStatus ? { claudeStatus } : {}),
       avatar: {
@@ -83,6 +86,7 @@ async function main(): Promise<void> {
   console.log(formatLogLine("EVENT", redactConfigValues(restartText, config)));
   const bot = await startBot(config, {
     avatarFeed,
+    browserMonitor,
     ...(asmStream ? { asmStream } : {}),
     restartEvent: { at: restartLog.event.at, text: restartText },
     ...(contextView ? { contextView } : {}),
