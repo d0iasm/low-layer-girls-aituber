@@ -30,16 +30,16 @@ npm install
 
 2. [Discord Developer Portal](https://discord.com/developers/applications) で Bot を作成し、以下を確認・設定します。
    - **Bot Token** を取得
-   - **Application ID**（Client ID）を取得
-   - 対象サーバーの **Server ID**（Guild ID）を取得
-   - `OAuth2` → `URL Generator` でスコープ `bot`・`applications.commands`、権限 **チャンネルを見る（View Channels）**・**メッセージを送信（Send Messages）**・**接続（Connect）**・**発言（Speak）** を付与して招待
+   - `OAuth2` → `URL Generator` で（次の `npm run setup` が表示する招待 URL でも可）スコープ `bot`・`applications.commands`、権限 **チャンネルを見る（View Channels）**・**メッセージを送信（Send Messages）**・**接続（Connect）**・**発言（Speak）** を付与して招待
    - Privileged Gateway Intent（Message Content など）は不要です
 
-3. `.env.example` を `.env` にコピーして必須の 4 変数を設定します。
+3. ターミナルで次を実行し、Bot Token と Gemini API キーを入力して、一覧から対象サーバーを選びます。
 
 ```bash
-cp .env.example .env
+npm run setup
 ```
+
+入力した秘密情報は画面に表示されず、Discord と Gemini の API で有効性を確認してから `.env`（権限 `0600`、Git 管理外）に保存されます。Application ID と Server ID は自動で設定されます。再実行すると、保存済みの値を残したまま一部だけ変更できます。手動で設定する場合は `.env.example` を `.env` にコピーして編集してください。
 
 - 必須: `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`GEMINI_API_KEY`（いずれもログ出力時は自動でマスクされます）
 - 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Kore`）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `1000`）、`REPLY_DEBOUNCE_MS`（既定 `600`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`
@@ -69,6 +69,7 @@ npm run dev
 
 ## コマンド
 
+- `npm run setup`: 認証情報を対話形式で入力し `.env` に保存
 - `npm run dev`: TypeScript をビルドして起動
 - `npm run build`: `dist/` へビルド
 - `npm start`: ビルド済みの `dist/index.js` を起動
@@ -86,5 +87,6 @@ npm run dev
 - `src/responder.ts`: 直近履歴の時系列管理、デバウンス＋最大待ち時間制御、Gemini Interactions API による返答生成
 - `src/voiceFloor.ts`: 20ms PCM 音量からのリアルタイム発話・隙間検出、バージイン判定
 - `src/speaker.ts`: Gemini Interactions API による音声合成、48kHz ステレオ PCM 変換、隙間待ち・取り下げ・割り込み停止付き再生
+- `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env` への保存
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: 返答判断・出力形式などのシステムプロンプト

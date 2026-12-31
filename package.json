@@ -7,6 +7,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "setup": "node scripts/setup-env.mjs",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "start": "node dist/index.js",

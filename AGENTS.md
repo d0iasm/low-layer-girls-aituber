@@ -14,6 +14,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、Gemini Interactions API による返答生成（`NO_REPLY` 対応）
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
 - `src/speaker.ts`: Gemini Interactions API による TTS 合成、WAV/PCM 解析・48kHz ステレオ変換、事前合成・隙間待ち・取り下げ・割り込み停止付き Discord `AudioPlayer` 再生
+- `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env`（`0600`）への保存（依存パッケージなし、値は表示しない）
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: AI の返答判断・出力形式プロンプト
 - `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
