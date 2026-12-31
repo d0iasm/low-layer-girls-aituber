@@ -7,6 +7,7 @@ import {
 } from "@discordjs/voice";
 import {
   ApplicationFlags,
+  AttachmentBuilder,
   Client,
   Events,
   GatewayIntentBits,
@@ -26,6 +27,13 @@ import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
+import {
+  MAX_UPLOAD_BYTES,
+  createGeminiFileWriter,
+  createShareFolder,
+  type FileRequest,
+  type ShareFile,
+} from "./fileShare.js";
 import {
   createConversationResponder,
   createGeminiReplyGenerator,
@@ -53,6 +61,36 @@ const CHAT_BACKFILL_MESSAGES = 10;
 const CHAT_BACKFILL_MAX_CHANNELS = 8;
 /** Spoken while attachments are being opened, so the pause does not look like being ignored. */
 const CHAT_LOOK_FILLER = "うーん、ちょっと見るね。";
+/** Spoken when a file the AI said it would post did not arrive. */
+const FILE_POST_FAILED_LINE = "ごめん、うまく貼れなかった。";
+/** The same file is not posted twice within this time, however often the model asks. */
+const FILE_REPOST_COOLDOWN_MS = 60_000;
+/** The name the AI's own posts carry in the list of chat posts. */
+const OWN_POST_AUTHOR = "あなた（ノア）";
+const FILE_POST_PERMISSIONS = [
+  { flag: PermissionFlagsBits.ViewChannel, label: "チャンネルを見る" },
+  { flag: PermissionFlagsBits.SendMessages, label: "メッセージを送信" },
+  { flag: PermissionFlagsBits.AttachFiles, label: "ファイルを添付" },
+] as const;
+
+/** The file posting section of the reply prompt. */
+export function formatFileShareStatus(
+  target: { channelName: string; missing: readonly string[] } | null,
+  shareFolderIndex: string | null,
+): string {
+  if (!target) {
+    return "今は投稿できない（投稿先のチャンネルがない）。貼ってと頼まれたら、できないことをセリフで伝える。POST_FILE と WRITE_FILE は使えない。";
+  }
+  if (target.missing.length > 0) {
+    return `今は投稿できない（#${target.channelName} で Discord の「${target.missing.join("」「")}」権限が付いていない）。貼ってと頼まれたら、その権限がなくて貼れないことをセリフで伝える。POST_FILE と WRITE_FILE は使えない。`;
+  }
+  return [
+    `投稿できる（投稿先: #${target.channelName}）。貼ってと頼まれたときだけ、セリフのあとに続けて書く。`,
+    "- チャット投稿の添付をもう一度貼る: 「POST_FILE F3」（上の一覧にある F 番号）",
+    `- 置いてあるファイルを貼る: 「POST_FILE S1」（置いてあるファイル: ${shareFolderIndex ?? "なし"}）`,
+    "- 文章やコードをその場で書いて貼る: 「WRITE_FILE 名前.拡張子 何を書くかの説明」",
+  ].join("\n");
+}
 
 export interface VoiceChannelCandidate {
   id: string;
@@ -367,6 +405,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       if (!canReadAllPosts) {
         chatFeed.upsertPost({
           id: message.id,
+          channelId: message.channelId,
           channelName,
           authorName,
           text: "",
@@ -382,6 +421,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     }
     const attachments = chatFeed.upsertPost({
       id: message.id,
+      channelId: message.channelId,
       channelName,
       authorName,
       text,
@@ -473,6 +513,145 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     resolveRefs: (refs: readonly string[]) => chatFeed.resolveRefs(refs),
     loadAttachments: (refs: readonly string[], signal?: AbortSignal) =>
       chatFeed.loadAttachments(refs, signal),
+  };
+
+  const shareFolder = createShareFolder(config.shareDir);
+  const fileWriter = createGeminiFileWriter({
+    apiKey: config.geminiApiKey,
+    model: config.geminiReplyModel,
+  });
+
+  const missingFilePostPermissions = (guild: Guild, channel: GuildBasedChannel): string[] => {
+    const permissions = guild.members.me?.permissionsIn(channel);
+    return FILE_POST_PERMISSIONS.filter((entry) => !permissions?.has(entry.flag)).map(
+      (entry) => entry.label,
+    );
+  };
+
+  /**
+   * Where a file goes: the channel of the newest post, else the chat of the voice channel.
+   * Channels are looked up in the configured guild only, so nothing can be posted elsewhere.
+   */
+  const resolveShareTarget = () => {
+    const guild = client.guilds.cache.get(config.discordGuildId);
+    if (!guild) {
+      return null;
+    }
+    let blocked: { channel: GuildBasedChannel; missing: string[] } | null = null;
+    for (const channelId of [chatFeed.latestChannelId(), activeSession?.channelId]) {
+      const channel = channelId ? guild.channels.cache.get(channelId) : undefined;
+      if (!channel || !channel.isTextBased() || channel.isThread() || !channel.isSendable()) {
+        continue;
+      }
+      const missing = missingFilePostPermissions(guild, channel);
+      if (missing.length === 0) {
+        return { channel, missing };
+      }
+      blocked ??= { channel, missing };
+    }
+    return blocked;
+  };
+
+  const getFileShareStatus = (): string => {
+    const target = resolveShareTarget();
+    return formatFileShareStatus(
+      target ? { channelName: target.channel.name, missing: target.missing } : null,
+      shareFolder.formatIndex(),
+    );
+  };
+
+  const recentFilePosts = new Map<string, number>();
+  let filePostInFlight = false;
+
+  const postFiles = async (request: FileRequest, conversation: string): Promise<string> => {
+    const target = resolveShareTarget();
+    if (!target) {
+      throw new Error("no channel to post to");
+    }
+    if (target.missing.length > 0) {
+      throw new Error(
+        `missing permission 「${target.missing.join("」「")}」 in channel="${target.channel.name}"`,
+      );
+    }
+    const files: ShareFile[] = [];
+    if (request.kind === "post") {
+      for (const ref of request.refs) {
+        files.push(
+          ref.startsWith("S") ? await shareFolder.read(ref) : await chatFeed.readAttachment(ref),
+        );
+      }
+    } else {
+      const text = await fileWriter.write({
+        name: request.name,
+        description: request.description,
+        conversation,
+      });
+      files.push({ name: request.name, bytes: Buffer.from(text, "utf8") });
+    }
+    if (files.reduce((total, file) => total + file.bytes.length, 0) > MAX_UPLOAD_BYTES) {
+      throw new Error("the files are too large to post");
+    }
+    const { channel } = target;
+    if (!channel.isSendable()) {
+      throw new Error("no channel to post to");
+    }
+    const sent = await channel.send({
+      files: files.map((file) => new AttachmentBuilder(file.bytes, { name: file.name })),
+      allowedMentions: { parse: [] },
+    });
+    // The AI's own post joins the list, so it knows what it already posted.
+    chatFeed.upsertPost({
+      id: sent.id,
+      channelId: sent.channelId,
+      channelName: channel.name,
+      authorName: OWN_POST_AUTHOR,
+      text: "",
+      timestamp: sent.createdAt,
+      attachments: [...sent.attachments.values()].map((attachment) => ({
+        name: attachment.name,
+        url: attachment.url,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        width: attachment.width,
+        height: attachment.height,
+      })),
+    });
+    return `${files.map((file) => file.name).join(", ")} to channel="${channel.name}"`;
+  };
+
+  /** Posts beside the speech. A failure is logged and said aloud, and never stops the bot. */
+  const handleFileRequest = (
+    request: FileRequest,
+    conversation: string,
+    sayFailed: () => void,
+  ): void => {
+    const key = request.kind === "post" ? request.refs.join(" ") : `write ${request.name}`;
+    const nowMs = Date.now();
+    for (const [entry, postedAt] of recentFilePosts) {
+      if (nowMs - postedAt > FILE_REPOST_COOLDOWN_MS) {
+        recentFilePosts.delete(entry);
+      }
+    }
+    if (filePostInFlight || recentFilePosts.has(key)) {
+      log("FILE", `skipped ${key} (${filePostInFlight ? "another post is running" : "posted a moment ago"})`);
+      return;
+    }
+    filePostInFlight = true;
+    recentFilePosts.set(key, nowMs);
+    const startedAt = performance.now();
+    postFiles(request, conversation)
+      .then((summary) => {
+        log("FILE", `posted ${summary} in ${((performance.now() - startedAt) / 1000).toFixed(2)}s`);
+      })
+      .catch((error: unknown) => {
+        recentFilePosts.delete(key);
+        const message = error instanceof Error ? error.message : String(error);
+        log("WARN", `failed to post ${key}: ${message}`);
+        sayFailed();
+      })
+      .finally(() => {
+        filePostInFlight = false;
+      });
   };
 
   let activeSession: ActiveVoiceSession | null = null;
@@ -635,6 +814,14 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
           "LOOK",
           `opened ${refs.length === 0 ? "nothing (no such attachment)" : refs.join(" ")} load=${(loadMs / 1000).toFixed(2)}s`,
         );
+      },
+      getFileShareStatus,
+      onFileRequest: (request, conversation) => {
+        handleFileRequest(request, conversation, () => {
+          if (activeSession?.speaker === speaker) {
+            speaker.speak(FILE_POST_FAILED_LINE);
+          }
+        });
       },
       onReply: (reply, generationMs) => {
         replyMs = generationMs;
@@ -914,6 +1101,28 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     }
 
     if (guild) {
+      const blocked: string[] = [];
+      let open = 0;
+      for (const channel of guild.channels.cache.values()) {
+        if (
+          !channel.isTextBased() ||
+          channel.isThread() ||
+          !isChatChannelWatched(channel.id) ||
+          !guild.members.me?.permissionsIn(channel).has(PermissionFlagsBits.ViewChannel)
+        ) {
+          continue;
+        }
+        const missing = missingFilePostPermissions(guild, channel);
+        if (missing.length === 0) {
+          open += 1;
+        } else {
+          blocked.push(`#${channel.name}（${missing.join("・")}）`);
+        }
+      }
+      log(
+        "FILE",
+        `file posting: allowed in ${open} channel(s)${blocked.length === 0 ? "" : `, missing permission in ${blocked.join(" ")}`}`,
+      );
       void tryAutoJoin(guild, "auto-startup");
       void backfillChatPosts(guild);
     }

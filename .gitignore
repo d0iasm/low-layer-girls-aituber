@@ -7,3 +7,5 @@ dist/
 *.log
 *.wav
 *.pcm
+share/*
+!share/README.md

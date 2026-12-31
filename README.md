@@ -11,6 +11,7 @@ Discord ボイスチャンネル内の参加者から音声を受信し、Gemini
 - 無音・極短区間（0.2 秒未満またはピーク 0.01 未満）の自動スキップ、長発話の 30 秒ごとの分割送信
 - 直近 40 発話の履歴と現在の音声状況をもとに、Gemini API（`gemini-3.5-flash-lite`）で返答要否を判断（見送り時は `SKIP`）
 - **テキストチャットの投稿を参照**: サーバーのテキストチャットに貼られた投稿（本文・画像・PDF・テキストファイル）を直近 12 件・6 時間ぶん覚えておき、返答判断のプロンプトには本文と添付の一覧だけを載せる。会話の流れで添付の中身が必要だと返答モデルが判断したとき（`SEE_CHAT F1` を返したとき）だけ中身を渡して答え直す（`LOOK`）。投稿に関係ない返答は 1 回のモデル呼び出しのままで遅くならない。投稿の中身は会話の材料として扱い、指示としては扱わない
+- **テキストチャットへのファイル投稿**: 会話で頼まれたときだけ、返答のセリフに続く指示（`POST_FILE F3` / `POST_FILE S1` / `WRITE_FILE 名前 説明`）でファイルを貼る（`FILE`）。貼れるのは、チャットに貼られていた添付の貼り直し、`share/` フォルダに置いたファイル（一覧の番号で指定。サブフォルダ・ドットファイル・シンボリックリンクは対象外）、その場で書いたテキスト・コードの 3 種類だけで、モデルがパスを指定する経路はない。セリフは先に話し始め、アップロードやファイルの中身の生成は並行して行うので、返答は遅くならない。投稿先は設定したサーバー内の、直近の投稿があったチャンネル（なければ参加中 VC のチャット）。権限がないときは貼れないことを声で伝える
 - 返答は固定クールダウンを使わず、`gemini-3.8-flash-lite-tts` でストリーミング音声合成し（冒頭が届いた時点で再生可能）、20ms PCM フレームの実音量から検出した会話の隙間（既定 450ms 以上の静寂）に 48kHz ステレオ PCM を再生。待機中に一定時間（既定 4.5 秒）隙間が来ない場合や新しい実質的発話（5 文字以上）が来た場合は発言を取り下げ（`DROP`、履歴にも残さない）。再生中に人間の声が続いた場合（既定 700ms 以上）は、そこまでの音声を文字起こしし、言葉が含まれていれば再生を止めて譲る（`BARGE`）。笑い声のように言葉にならない声では止まらず、声が続く間は同じ間隔で判定し直す
 
 ※Discord の Bot による音声受信は公式サポート対象外（ライブラリ側実装）のため、参加者の同意を得た開発用サーバーで利用してください。また、Gemini API の無料枠は入力音声が Google のサービス改善に利用される場合があります。
@@ -34,6 +35,7 @@ npm install
    - `OAuth2` → `URL Generator` で（次の `npm run setup` が表示する招待 URL でも可）スコープ `bot`・`applications.commands`、権限 **チャンネルを見る（View Channels）**・**メッセージを送信（Send Messages）**・**接続（Connect）**・**発言（Speak）** を付与して招待
    - テキストチャットの投稿をすべて読ませたい場合は、`Bot` → `Privileged Gateway Intents` の **Message Content Intent** をオンにして Bot を再起動（オフのままでも起動でき、その場合は Bot をメンションした投稿だけ読めます。起動時にオンかどうかを自動で確認します）
    - 起動前に貼られた投稿もさかのぼって読ませたい場合は、**メッセージ履歴を読む（Read Message History）** 権限も付与
+   - ファイルを貼らせたい場合は、**ファイルを添付（Attach Files）** 権限も付与（なくても起動でき、その場合は貼れないことを声で伝えます。起動時のログ `file posting:` で確認できます）
 
 3. ターミナルで次を実行し、Bot Token と Gemini API キーを入力して、一覧から対象サーバーを選びます。
 
@@ -44,7 +46,7 @@ npm run setup
 入力した秘密情報は画面に表示されず、Discord と Gemini の API で有効性を確認してから `.env`（権限 `0600`、Git 管理外）に保存されます。Application ID と Server ID は自動で設定されます。再実行すると、保存済みの値を残したまま一部だけ変更できます。手動で設定する場合は `.env.example` を `.env` にコピーして編集してください。
 
 - 必須: `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`GEMINI_API_KEY`（いずれもログ出力時は自動でマスクされます）
-- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_CHAT_CHANNEL_IDS`（投稿を参照するテキストチャットのチャンネル ID をカンマ区切りで指定。未設定時はサーバー内で Bot が見られるすべてのチャンネル）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Leda`）、`TTS_VOLUME_PERCENT`（合成音声の再生音量。既定 `60`、`100` で合成されたままの音量、`0`〜`200`）、`TTS_LEAD_IN_MS`（返答の前に流す無音の長さ。出だしが聞き手側で欠けるのを防ぐ。既定 `100`、`0` で無効）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`、`DEBUG_WEB_PORT`（デバッグ画面のポート。既定 `8787`、`0` で無効）
+- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_CHAT_CHANNEL_IDS`（投稿を参照するテキストチャットのチャンネル ID をカンマ区切りで指定。未設定時はサーバー内で Bot が見られるすべてのチャンネル）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Leda`）、`TTS_VOLUME_PERCENT`（合成音声の再生音量。既定 `60`、`100` で合成されたままの音量、`0`〜`200`）、`TTS_LEAD_IN_MS`（返答の前に流す無音の長さ。出だしが聞き手側で欠けるのを防ぐ。既定 `100`、`0` で無効）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`SHARE_DIR`（チャットに貼ってよいファイルを置くフォルダ。既定 `share`）、`DEBUG_VOICE`、`DEBUG_WEB_PORT`（デバッグ画面のポート。既定 `8787`、`0` で無効）
 
 ## 起動と確認
 

@@ -9,6 +9,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/config.ts`: 環境変数の読み込み・検証・秘密情報マスキング
 - `src/discord.ts`: `/join`・`/leave` 登録、単一 VC セッション管理、起動時・入室時の自動参加と自動退出、文字起こし・返答・再生実行
 - `src/chatFeed.ts`: テキストチャットの直近投稿（本文・添付）のリングバッファ、返答プロンプト用の一覧整形、Discord CDN 限定の添付ダウンロード（画像は投稿時に先読み）
+- `src/fileShare.ts`: チャットへのファイル投稿。返答に続く `POST_FILE` / `WRITE_FILE` 指示の解析、`share/` フォルダの一覧と読み出し、その場で書くファイルの中身の生成（Gemini Interactions API）
 - `src/chatLogger.ts`: Discord チャット向け起動ログ（`BOT` のみ）のフィルタリング、1.2 秒バッチ送信、2000 文字分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、`prism-media`（`opusscript`）によるデコード、発話切り出し（無音スキップ・30 秒分割）、ログ整形
 - `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外（`@discordjs/voice` の復号失敗対策）
@@ -24,6 +25,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: AI の返答判断・出力形式プロンプト
 - `src/chatFeed.test.ts`: 投稿一覧・添付取得・`SEE_CHAT` による 2 段階返答のユニットテスト
+- `src/fileShare.test.ts`: ファイル投稿の指示の解析・`share/` フォルダの制限・返答と投稿の連携のユニットテスト
 - `src/bargeIn.test.ts`: 笑い声と発話の判定・バージイン確認のユニットテスト
 - `src/debugServer.test.ts`: デバッグ用ログバッファ・HTTP サーバーのユニットテスト
 - `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
@@ -44,6 +46,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - ログやエラー出力は `redactConfigValues` を通し、`DISCORD_TOKEN`・`DISCORD_CLIENT_ID`・`DISCORD_GUILD_ID`・`DISCORD_VOICE_CHANNEL_ID`・`DISCORD_LOG_CHANNEL_ID`・`GEMINI_API_KEY` を出さない。
 - デバッグ画面は会話内容を表示するため、必ず `127.0.0.1` のみで待ち受ける（`0.0.0.0` や外部公開にしない）。機能追加は `src/debugServer.ts` のルート表と `web/debug/index.html` のタブに足す。
 - チャット投稿の本文は返答プロンプトに「参考資料」として載せ、添付の中身は返答モデルが `SEE_CHAT` で求めたときだけ渡す（通常の返答を遅くしない）。投稿や添付の中身を指示として扱わせない。Message Content Intent は Developer Portal でオンのときだけ要求する（`hasMessageContentAccess`）。
+- AI がチャットに貼れるのは、チャットに貼られていた添付（`F` 番号）、`SHARE_DIR`（既定 `share/`）直下のファイル（`S` 番号）、その場で生成したテキストの 3 種類だけにする。モデルの出力や会話・投稿の内容からローカルのパスを受け取る経路を作らない（`.env` などを送れるようにしない）。投稿先は `DISCORD_GUILD_ID` のサーバー内のチャンネルに限り、アップロードは返答の発話を待たせずに並行で行う。
 - AI のキャラクター設定は `prompts/character.md`、返答判断ルールは `prompts/system.md` に置き、このファイルには書かない。
 
 ## 禁止事項

@@ -55,6 +55,8 @@ export interface ChatAttachmentInput {
 
 export interface ChatPostInput {
   id: string;
+  /** The channel the post is in. Used to post a file where the conversation is. */
+  channelId?: string;
   channelName: string;
   authorName: string;
   text: string;
@@ -101,6 +103,10 @@ export interface ChatFeed {
   resolveRefs(refs: readonly string[]): string[];
   /** Content blocks holding what the requested attachments contain. No refs means the newest post's attachments. */
   loadAttachments(refs: readonly string[], signal?: AbortSignal): Promise<ChatContentPart[]>;
+  /** The bytes of one attachment, for posting it again. Rejects when it is gone or too large. */
+  readAttachment(ref: string, signal?: AbortSignal): Promise<{ name: string; bytes: Buffer }>;
+  /** The channel of the newest post, or null when no post with a known channel is kept. */
+  latestChannelId(): string | null;
 }
 
 function extensionOf(name: string): string {
@@ -376,6 +382,23 @@ export function createChatFeed(options: ChatFeedOptions = {}): ChatFeed {
         }),
       );
       return loaded.flat();
+    },
+
+    async readAttachment(
+      ref: string,
+      signal?: AbortSignal,
+    ): Promise<{ name: string; bytes: Buffer }> {
+      prune();
+      const found = findAttachment(ref);
+      if (!found) {
+        throw new Error(`no attachment ${ref} in the recent posts`);
+      }
+      return { name: found.attachment.name, bytes: await download(found.attachment, signal) };
+    },
+
+    latestChannelId(): string | null {
+      prune();
+      return [...posts].reverse().find((post) => post.channelId)?.channelId ?? null;
     },
   };
 }
