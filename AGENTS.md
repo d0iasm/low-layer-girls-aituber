@@ -15,14 +15,19 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外（`@discordjs/voice` の復号失敗対策）
 - `src/transcriber.ts`: 48kHz→16kHz PCM ダウンサンプリング、WAV 化、Gemini Interactions API 呼び出し
 - `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、割り込まれた返答の言い残し管理（履歴の訂正と 1 回だけの言い直し候補）、Gemini Interactions API による返答生成（`NO_REPLY` 対応、`SEE_CHAT` で添付を開いて答え直す 2 段階目）
+- `src/avatarPose.ts`: アバターのポーズ指示。返答に続く `POSE_RIGHT_UP` などの解析（指示は読み上げず、セリフの再生開始と同時に `pose` としてアバターへ配信する。できる動きの一覧は `prompts/system.md` に書く）
 - `src/japanTime.ts`: 返答とファイル生成のプロンプトに渡す日本時間の日付・時刻の整形
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
+- `src/catchphrase.ts`: 口癖（「それは真だね」「それは偽だね」）の使用間隔の制限（使えるかどうかのプロンプト欄、使えないときに返答から取り除く処理）と、音声合成に渡すときだけ「真」「偽」を「シン」「ギ」に書き換える読みの補正
 - `src/bargeIn.ts`: 再生中に重なった声を進行中のまま文字起こしし、言葉があれば譲り、笑い声などでは話し続ける判定
 - `src/speaker.ts`: Gemini Interactions API によるストリーミング TTS 合成、L16 PCM の 48kHz ステレオ逐次変換、事前合成・隙間待ち・取り下げ・割り込み停止付き Discord `AudioPlayer` 再生
 - `src/debugLog.ts`: `console` 出力をミラーするデバッグ画面向けログのリングバッファ（直近 2000 行）と購読
 - `src/debugServer.ts`: `127.0.0.1` 限定のデバッグ用 HTTP サーバー（ページ配信、`/api/logs`、SSE の `/api/logs/stream`、アバター用の `/api/avatar/*` と `/vendor/*`、Host ヘッダー検証）
 - `src/speechShape.ts`: 再生する音声から口の開きと母音（aa・ih・ou・ee・oh）を推定する解析（memelium の移植）と、返答 1 件ぶんの音声を再生位置で引ける形で持つトラック
 - `src/avatarFeed.ts`: アバターの状態（発話中か、口の形）の配信と、プレーヤーの再生位置に合わせて口の形を送るオブザーバー
+- `src/contextView.ts`: 最新の返答 1 回分について、モデルに渡した内容（項目ごとの全文）・API の使用量・応答・所要時間を持つ記録。過去の回は入力トークン数だけを残す。項目ごとのトークン数の推定、秘密情報のマスク、スナップショットの組み立ては、ページが求めたときに行う
+- `web/debug/contextView.js`・`web/debug/context.html`: デバッグ画面の「コンテキスト」タブと、同じ内容を単独で開くページ（`/context`）。常に最新の 1 回分だけを表示し、更新しても読んでいる位置と折りたたみの状態を保つ
+- `src/contextView.test.ts`: 使用量の読み取り・推定・記録・返答と音声合成からの記録・コンテキスト用ルートのユニットテスト
 - `web/debug/index.html`: デバッグ画面（ログとタブ。リクエストごとに読み直すので編集に再起動は不要）
 - `web/debug/avatar.js`: デバッグ画面のアバター表示（VRM の読み込み・構図・表情の駆動は memelium の移植、口は Bot からの通知、まばたき・視線・揺れはページ内で生成）。`three` と `@pixiv/three-vrm` は `node_modules` から `/vendor/*` として配信する
 - `web/debug/avatar2d.js`・`web/debug/avatar2d/`: デバッグ画面の 2D アバター（イラストを胴体・腕・頭のパーツに分け、骨格のように関節で回転させる。パーツ自体は曲げない。目はパーツを差し替え、口は 1 つの形を数値で開閉して描き、話している間は口角を中立に下げる。頭・首・腕・口の動きには人の可動範囲と速さの上限がある。3D と同じポーズで動く）。パーツは `scripts/avatar2d/` の `generate_variants.cjs`（表情差分の生成）と `build_assets.py`（切り出し）で作る
@@ -39,8 +44,10 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `prompts/system.md`: AI の返答判断・出力形式プロンプト
 - `src/chatFeed.test.ts`: 投稿一覧・添付取得・`SEE_CHAT` による 2 段階返答のユニットテスト
 - `src/fileShare.test.ts`: ファイル投稿の指示の解析・`share/` フォルダの制限・返答と投稿の連携のユニットテスト
+- `src/catchphrase.test.ts`: 口癖の検出・除去・使用間隔・読みの補正のユニットテスト
 - `src/bargeIn.test.ts`: 笑い声と発話の判定・バージイン確認のユニットテスト
 - `src/debugServer.test.ts`: デバッグ用ログバッファ・HTTP サーバーのユニットテスト
+- `src/avatarPose.test.ts`: ポーズ指示の解析と、再生開始時の配信のユニットテスト
 - `src/avatarFeed.test.ts`: 母音の解析・再生位置に合わせた口の通知・アバター用ルートのユニットテスト
 - `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
 
@@ -60,6 +67,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - ログやエラー出力は `redactConfigValues` を通し、`DISCORD_TOKEN`・`DISCORD_CLIENT_ID`・`DISCORD_GUILD_ID`・`DISCORD_VOICE_CHANNEL_ID`・`DISCORD_LOG_CHANNEL_ID`・`GEMINI_API_KEY` を出さない。
 - デバッグ画面は会話内容を表示するため、必ず `127.0.0.1` のみで待ち受ける（`0.0.0.0` や外部公開にしない）。機能追加は `src/debugServer.ts` のルート表と `web/debug/index.html` のタブに足す。デバッグ画面は外部のサイトから何も読み込まない（ライブラリは `/vendor/*` の固定の一覧から配信し、リクエストのパスからファイルのパスを組み立てない）。
 - アバターの口は、合成が届いた時刻ではなくプレーヤーの再生位置（`playbackDuration`）に合わせる。音声の解析や配信が返答の再生を遅らせたり止めたりしないようにする（`observeSpeech` の中の例外は握りつぶし、見ているページがなければ解析しない）。
+- コンテキストの記録（`src/contextView.ts`）は返答を遅らせない。返答の経路では渡された値を保存するだけにし、失敗しても返答を止めない（`quietly`）。合計のトークン数は API の応答の `usage` を使い、項目ごとの値は推定であることを画面に明記する。プロンプトに項目を足すときは `buildConversationPromptSections` に `key` と `label` を付けて足す（画面の内訳にそのまま出る）。
 - アバターの演出のように AI 自身に関わる状態は、ページではなく Bot が 1 つだけ持ち、返答プロンプトに毎回載せる（画面と AI の認識を食い違わせない）。デバッグ用サーバーが受け付ける POST は `/api/avatar/effects` だけで、JSON と同一オリジンを要求する。
 - 口から出すコードは、`programs/` に置いて `src/codePrograms.ts` の一覧に載せ、`src/codePrograms.test.ts` で実行して出力が一致したものだけにする。会話中に生成したコードや、実行して確かめていないコードを出す経路を作らない。
 - アバターへの通知値は、次の値が来るまで保持する。短い期限で既定値に戻すと、通知が遅れたときに値と既定値を行き来して震える（memelium の 88b3f90 で直した問題）。

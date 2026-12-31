@@ -7,6 +7,7 @@ import {
 } from "@discordjs/voice";
 import type { AsmStream, StageRequest } from "./asmStream.js";
 import { createMouthObserver, type AvatarFeed } from "./avatarFeed.js";
+import { parsePoseDirective, type AvatarPose } from "./avatarPose.js";
 import {
   ApplicationFlags,
   AttachmentBuilder,
@@ -29,6 +30,7 @@ import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed, type ChatContentPart } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
+import type { ContextView } from "./contextView.js";
 import {
   MAX_UPLOAD_BYTES,
   createGeminiFileWriter,
@@ -39,6 +41,7 @@ import {
 import {
   createConversationResponder,
   createGeminiReplyGenerator,
+  fetchInputTokenLimit,
   estimateSpokenText,
   isSubstantiveUtterance,
   parseAttachmentNotes,
@@ -50,6 +53,7 @@ import {
   createVoiceSpeaker,
   type VoiceSpeaker,
 } from "./speaker.js";
+import { createCatchphraseLimiter } from "./catchphrase.js";
 import { createGeminiTranscriber } from "./transcriber.js";
 import { createVoiceFloorDetector } from "./voiceFloor.js";
 import { ignoreUnreadablePackets } from "./voiceReceiver.js";
@@ -307,11 +311,14 @@ export interface BotOptions {
   avatarFeed?: AvatarFeed;
   /** The assembly code effect of the avatar: the AI is told about it and may switch it. */
   asmStream?: AsmStream;
+  /** Records what each reply was generated from, for the debug view. */
+  contextView?: ContextView;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
   const avatarFeed = options.avatarFeed;
   const asmStream = options.asmStream;
+  const contextView = options.contextView;
   let configuredLogChannel: GuildBasedChannel | null = null;
   let lastVoiceLogChannel: VoiceBasedChannel | null = null;
   let lastSendChannelId: string | null = null;
@@ -362,6 +369,8 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
   const log = createLogger(config, (tag, line) => chatLogger.push(tag, line));
   const characterPrompt = loadCharacterPrompt(config.characterPromptPath);
   const systemPrompt = loadSystemPrompt(config.characterPromptPath, config.replyPromptPath);
+  // One limiter for the process, so leaving and joining the voice channel does not reset it.
+  const catchphrase = createCatchphraseLimiter();
   const transcriber = createGeminiTranscriber({
     apiKey: config.geminiApiKey,
     model: config.geminiModel,
@@ -377,7 +386,29 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     model: config.geminiTtsModel,
     voice: config.geminiTtsVoice,
     volume: config.ttsVolumePercent / 100,
+    ...(contextView ? { recordCall: (call) => contextView.beginSpeech(call) } : {}),
   });
+  if (contextView) {
+    contextView.configure({
+      model: config.geminiReplyModel,
+      systemSections: [
+        { key: "character", label: config.characterPromptPath, text: characterPrompt },
+        // The system instruction is the two files joined by a blank line.
+        {
+          key: "system",
+          label: config.replyPromptPath,
+          text: systemPrompt.slice(characterPrompt.length).trimStart(),
+        },
+      ],
+    });
+    // Asked once, beside everything else: the view shows no share of the limit until it is known.
+    void fetchInputTokenLimit(config.geminiApiKey, config.geminiReplyModel)
+      .then((inputTokenLimit) => contextView.configure({ inputTokenLimit }))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log("WARN", `could not read the input token limit of the reply model: ${message}`);
+      });
+  }
   await registerGuildCommands(config, log);
 
   let canReadAllPosts = false;
@@ -832,6 +863,8 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     let notifySpeakerIdle = (): void => {};
     let recordSpokenReply = (_text: string): void => {};
     let recordInterruptedReply = (_text: string, _playedMs: number): string | null => null;
+    // Poses asked for with a reply, until that reply starts to play.
+    const replyPoses = new Map<string, AvatarPose>();
     const speaker = createVoiceSpeaker({
       synthesizer: speechSynthesizer,
       playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
@@ -840,17 +873,21 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       stopPlayback: () => playback.stop(),
       ...(avatarFeed
         ? {
-            observeSpeech: (text) =>
-              createMouthObserver({
+            observeSpeech: (text) => {
+              const pose = replyPoses.get(text);
+              replyPoses.delete(text);
+              return createMouthObserver({
                 feed: avatarFeed,
                 text,
+                ...(pose === undefined ? {} : { pose }),
                 leadInMs: config.ttsLeadInMs,
                 estimateSpokenText,
                 ...(asmStream ? { asm: asmStream } : {}),
                 getPositionMs: () => playback.positionMs(),
                 // The avatar should open its mouth the same way at any playback volume.
                 gain: config.ttsVolumePercent > 0 ? 100 / config.ttsVolumePercent : 1,
-              }),
+              });
+            },
           }
         : {}),
       onStart: (text, synthesisMs) => {
@@ -894,6 +931,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       getFloorSilenceMs: () => floorDetector.getSilenceMs(),
       quietGapMs: config.voiceQuietGapMs,
       chatContext,
+      ...(contextView ? { contextView } : {}),
       onChatLookStart: () => {
         speaker.speak(CHAT_LOOK_FILLER);
       },
@@ -904,6 +942,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
         );
       },
       getFileShareStatus,
+      getCatchphraseStatus: () => catchphrase.describe(),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {
@@ -930,7 +969,30 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
         : {}),
       onReply: (reply, generationMs) => {
         replyMs = generationMs;
-        speaker.speak(reply);
+        // A pose directive is never spoken, also when no avatar is shown.
+        const { reply: rawSpeech, pose } = parsePoseDirective(reply);
+        if (pose !== null) {
+          log("POSE", pose);
+        }
+        if (rawSpeech === "") {
+          // Nothing to say: the avatar moves at once.
+          if (pose !== null) {
+            avatarFeed?.publish({ type: "pose", pose });
+          }
+          return;
+        }
+        const checked = catchphrase.filter(rawSpeech);
+        const speech = checked.text;
+        if (checked.removed) {
+          log("CATCH", "catchphrase removed from the reply (used too recently)");
+        } else if (checked.used) {
+          log("CATCH", "catchphrase used");
+        }
+        if (pose !== null) {
+          replyPoses.clear();
+          replyPoses.set(speech, pose);
+        }
+        speaker.speak(speech);
       },
       onSkip: () => {
         log("SKIP", "(no reply)");

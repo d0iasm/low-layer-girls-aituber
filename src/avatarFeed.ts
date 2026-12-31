@@ -1,3 +1,4 @@
+import type { AvatarPose } from "./avatarPose.js";
 import type { AsmStream, CodeStreamEvent, StageState } from "./asmStream.js";
 import type { SpeechObserver } from "./speaker.js";
 import { closedMouth, createSpeechTrack, type MouthShape } from "./speechShape.js";
@@ -19,6 +20,8 @@ export type AvatarEvent =
   | { type: "mouth"; open: number; vowels: number[] }
   /** How many characters (code points) of the reply have been spoken so far. */
   | { type: "caption"; chars: number }
+  /** The avatar takes a pose (see avatarPose.ts). */
+  | { type: "pose"; pose: AvatarPose }
   /** A line of a program comes out of the mouth, or the program is whole. */
   | CodeStreamEvent
   /** Whether code comes out of the mouth, and in which language. */
@@ -93,6 +96,8 @@ export interface MouthObserverOptions {
   leadInMs?: number;
   /** Guesses the part of `text` spoken after `spokenMs`, while the reply's length is unknown. */
   estimateSpokenText?: (text: string, spokenMs: number) => string;
+  /** A pose the avatar takes when this reply starts to play. */
+  pose?: AvatarPose;
   /** The assembly code effect; its lines come out while the mouth moves. */
   asm?: AsmStream;
 }
@@ -189,7 +194,10 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
         speaking: true,
         ...(options.text === undefined ? {} : { text: options.text }),
       });
-      timer = setInterval(tick, tickMs);
+      if (options.pose !== undefined) {
+        feed.publish({ type: "pose", pose: options.pose });
+      }
+            timer = setInterval(tick, tickMs);
     },
     end(): void {
       if (!timer) {
