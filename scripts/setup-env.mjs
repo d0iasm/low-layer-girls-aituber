@@ -9,8 +9,14 @@ const ENV_PATH = join(ROOT, ".env");
 const TEMP_PATH = join(ROOT, ".env.tmp");
 const DISCORD_API = "https://discord.com/api/v10";
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
-// View Channels, Send Messages, Connect, Speak
-const BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 20) | (1 << 21);
+const ADMINISTRATOR = 1n << 3n;
+const REQUIRED_PERMISSIONS = [
+  ["チャンネルを見る", 1n << 10n],
+  ["メッセージを送信", 1n << 11n],
+  ["接続", 1n << 20n],
+  ["発言", 1n << 21n],
+];
+const BOT_PERMISSIONS = REQUIRED_PERMISSIONS.reduce((bits, [, bit]) => bits | bit, 0n);
 const REQUEST_TIMEOUT_MS = 15_000;
 
 class SetupCancelled extends Error {}
@@ -96,6 +102,14 @@ function setEnvValue(text, key, value) {
   return `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`;
 }
 
+function missingPermissions(guild) {
+  const granted = BigInt(guild.permissions);
+  if (granted & ADMINISTRATOR) {
+    return [];
+  }
+  return REQUIRED_PERMISSIONS.filter(([, bit]) => !(granted & bit)).map(([name]) => name);
+}
+
 async function askSecret(name, current, verify) {
   for (;;) {
     const hint = current ? "（Enterのみで保存済みの値を使用）" : "";
@@ -136,9 +150,16 @@ async function chooseGuild(headers, clientId, current) {
     });
     const answer = await prompt("番号を入力（Enterのみで一覧を再取得）: ");
     const selected = /^\d+$/.test(answer) ? guilds[Number(answer) - 1] : undefined;
-    if (selected) {
+    if (!selected) {
+      continue;
+    }
+    const missing = missingPermissions(selected);
+    if (missing.length === 0) {
+      console.log("  サーバー全体の権限: OK");
       return selected;
     }
+    console.log(`  Botに足りない権限: ${missing.join("、")}`);
+    await prompt("上の招待URLをもう一度開いて同じサーバーで承認し、Enterを押してください: ");
   }
 }
 
