@@ -19,10 +19,15 @@ export const DISCORD_OUTPUT_FRAME_SAMPLES = 960;
 const BYTES_PER_SAMPLE = 2;
 export const DISCORD_OUTPUT_FRAME_BYTES =
   DISCORD_OUTPUT_FRAME_SAMPLES * DISCORD_OUTPUT_CHANNELS * BYTES_PER_SAMPLE;
+const DISCORD_OUTPUT_BYTES_PER_SECOND =
+  DISCORD_OUTPUT_SAMPLE_RATE * DISCORD_OUTPUT_CHANNELS * BYTES_PER_SAMPLE;
 const TTS_TIMEOUT_MS = 30_000;
+// Audio buffered before a reply counts as ready, to absorb network jitter in the TTS stream.
+const PREBUFFER_BYTES = DISCORD_OUTPUT_BYTES_PER_SECOND / 5;
+// 20ms frames the player may miss while waiting for the TTS stream before it gives up (2 seconds).
+const MAX_MISSED_FRAMES = 100;
 
-export interface Pcm16Audio {
-  pcm: Buffer;
+export interface Pcm16Format {
   sampleRate: number;
   channels: number;
 }
@@ -30,6 +35,7 @@ export interface Pcm16Audio {
 export interface SpeechInteractionParams {
   model: string;
   store: false;
+  stream: true;
   input: Array<{
     type: "user_input";
     content: Array<{
@@ -39,7 +45,7 @@ export interface SpeechInteractionParams {
   }>;
   response_format: {
     type: "audio";
-    mime_type: "audio/wav";
+    mime_type: "audio/l16";
   };
   generation_config: {
     speech_config: Array<{
@@ -48,19 +54,23 @@ export interface SpeechInteractionParams {
   };
 }
 
+export interface SpeechStreamEvent {
+  event_type?: string | undefined;
+  delta?: unknown;
+  error?: { message?: string | undefined } | undefined;
+}
+
+interface AudioDelta {
+  type: "audio";
+  data?: string | undefined;
+  sample_rate?: number | undefined;
+  channels?: number | undefined;
+}
+
 export type CreateSpeechInteraction = (
   params: SpeechInteractionParams,
   options?: { signal?: AbortSignal },
-) => Promise<{
-  output_audio?:
-    | {
-        data?: string | undefined;
-        mime_type?: string | undefined;
-        sample_rate?: number | undefined;
-        channels?: number | undefined;
-      }
-    | undefined;
-}>;
+) => Promise<AsyncIterable<SpeechStreamEvent>>;
 
 export interface GeminiSpeechSynthesizerOptions {
   apiKey: string;
@@ -70,17 +80,18 @@ export interface GeminiSpeechSynthesizerOptions {
 }
 
 export interface SpeechSynthesizer {
-  synthesize(text: string, signal?: AbortSignal): Promise<Buffer>;
+  /** Yields 48kHz stereo PCM as it is generated. */
+  synthesize(text: string, signal?: AbortSignal): AsyncIterable<Buffer>;
 }
 
 export type ReplyDropReason = "superseded" | "busy-timeout";
 
 export interface VoiceSpeakerOptions {
   synthesizer: SpeechSynthesizer;
-  playPcm: (pcm48kStereo: Buffer, signal: AbortSignal) => Promise<void>;
+  playPcm: (pcm48kStereo: Readable, signal: AbortSignal) => Promise<void>;
   waitForFloor?: (signal: AbortSignal) => Promise<boolean>;
   stopPlayback?: () => void;
-  onStart?: (text: string, durationSeconds: number) => void;
+  onStart?: (text: string) => void;
   onPlaybackEnd?: (interrupted: boolean) => void;
   onDrop?: (text: string, reason: ReplyDropReason) => void;
   onIdle?: () => void;
@@ -95,108 +106,77 @@ export interface VoiceSpeaker {
   stop(): void;
 }
 
-function clampInt16(value: number): number {
-  if (value > 32_767) {
-    return 32_767;
-  }
-  if (value < -32_768) {
-    return -32_768;
-  }
-  return value;
+export interface Pcm16Resampler {
+  push(chunk: Buffer): Buffer;
+  flush(): Buffer;
 }
 
-export function extractPcm16FromAudio(
-  bytes: Buffer,
-  fallbackSampleRate = DEFAULT_TTS_SAMPLE_RATE,
-  fallbackChannels = 1,
-): Pcm16Audio {
-  const isWav =
-    bytes.length >= 12 &&
-    bytes.toString("ascii", 0, 4) === "RIFF" &&
-    bytes.toString("ascii", 8, 12) === "WAVE";
-  if (!isWav) {
-    return { pcm: bytes, sampleRate: fallbackSampleRate, channels: fallbackChannels };
-  }
-
-  let sampleRate = fallbackSampleRate;
-  let channels = fallbackChannels;
-  let bitsPerSample = 16;
-  let audioFormat = 1;
-  let dataChunk: Buffer | null = null;
-  let offset = 12;
-
-  while (offset + 8 <= bytes.length) {
-    const chunkId = bytes.toString("ascii", offset, offset + 4);
-    const chunkSize = bytes.readUInt32LE(offset + 4);
-    const dataStart = offset + 8;
-    const dataEnd = Math.min(dataStart + chunkSize, bytes.length);
-
-    if (chunkId === "fmt " && dataEnd - dataStart >= 16) {
-      audioFormat = bytes.readUInt16LE(dataStart);
-      channels = bytes.readUInt16LE(dataStart + 2);
-      sampleRate = bytes.readUInt32LE(dataStart + 4);
-      bitsPerSample = bytes.readUInt16LE(dataStart + 14);
-    } else if (chunkId === "data") {
-      dataChunk = bytes.subarray(dataStart, dataEnd);
-      break;
-    }
-
-    offset = dataStart + chunkSize + (chunkSize % 2);
-  }
-
-  if (!dataChunk) {
-    throw new Error("WAV audio response did not contain a data chunk.");
-  }
-  if (audioFormat !== 1 || bitsPerSample !== 16) {
-    throw new Error(`Unsupported WAV format (format=${audioFormat}, bits=${bitsPerSample}).`);
-  }
-  if (sampleRate <= 0 || channels <= 0) {
-    throw new Error(`Invalid WAV audio metadata (rate=${sampleRate}, channels=${channels}).`);
-  }
-
-  return { pcm: dataChunk, sampleRate, channels };
-}
-
-export function resamplePcm16To48kStereo(audio: Pcm16Audio): Buffer {
-  const inputFrameBytes = audio.channels * BYTES_PER_SAMPLE;
-  const inputFrames = Math.floor(audio.pcm.length / inputFrameBytes);
-  if (inputFrames === 0) {
-    return Buffer.alloc(0);
-  }
-
-  const rawOutputFrames =
-    audio.sampleRate === DISCORD_OUTPUT_SAMPLE_RATE
-      ? inputFrames
-      : Math.max(1, Math.round((inputFrames * DISCORD_OUTPUT_SAMPLE_RATE) / audio.sampleRate));
-  const paddedOutputFrames =
-    Math.ceil(rawOutputFrames / DISCORD_OUTPUT_FRAME_SAMPLES) * DISCORD_OUTPUT_FRAME_SAMPLES;
-  const output = Buffer.alloc(
-    paddedOutputFrames * DISCORD_OUTPUT_CHANNELS * BYTES_PER_SAMPLE,
-  );
-
-  const readSample = (frameIndex: number, channel: number): number =>
-    audio.pcm.readInt16LE(frameIndex * inputFrameBytes + channel * BYTES_PER_SAMPLE);
-
-  for (let i = 0; i < rawOutputFrames; i += 1) {
-    const srcPos = (i * audio.sampleRate) / DISCORD_OUTPUT_SAMPLE_RATE;
-    const idx0 = Math.min(Math.floor(srcPos), inputFrames - 1);
-    const idx1 = Math.min(idx0 + 1, inputFrames - 1);
-    const frac = srcPos - idx0;
-
-    const left = clampInt16(
-      Math.round(readSample(idx0, 0) * (1 - frac) + readSample(idx1, 0) * frac),
+/**
+ * Converts PCM16 chunks to 48kHz stereo with linear interpolation. State carries over between
+ * chunks, so chunk boundaries may fall anywhere, even inside a sample.
+ */
+export function createPcm16To48kStereoResampler(format: Pcm16Format): Pcm16Resampler {
+  if (format.sampleRate <= 0 || format.channels <= 0) {
+    throw new Error(
+      `Invalid PCM audio metadata (rate=${format.sampleRate}, channels=${format.channels}).`,
     );
-    const right =
-      audio.channels >= 2
-        ? clampInt16(Math.round(readSample(idx0, 1) * (1 - frac) + readSample(idx1, 1) * frac))
-        : left;
-
-    const outOffset = i * 4;
-    output.writeInt16LE(left, outOffset);
-    output.writeInt16LE(right, outOffset + 2);
   }
+  const inputFrameBytes = format.channels * BYTES_PER_SAMPLE;
+  const outputFrameBytes = DISCORD_OUTPUT_CHANNELS * BYTES_PER_SAMPLE;
+  const rightOffset = format.channels >= 2 ? BYTES_PER_SAMPLE : 0;
+  let pending: Buffer = Buffer.alloc(0);
+  let pendingStartFrame = 0;
+  let outputFrames = 0;
 
-  return output;
+  const convert = (final: boolean): Buffer => {
+    const endFrame = pendingStartFrame + Math.floor(pending.length / inputFrameBytes);
+    // Interpolation needs the following frame, so hold back the last one until the end.
+    const usableFrames = final ? endFrame : endFrame - 1;
+    const targetFrames = Math.max(
+      outputFrames,
+      Math.ceil((usableFrames * DISCORD_OUTPUT_SAMPLE_RATE) / format.sampleRate),
+    );
+    const output = Buffer.allocUnsafe((targetFrames - outputFrames) * outputFrameBytes);
+    let offset = 0;
+    for (; outputFrames < targetFrames; outputFrames += 1) {
+      const position = (outputFrames * format.sampleRate) / DISCORD_OUTPUT_SAMPLE_RATE;
+      const index = Math.floor(position);
+      const fraction = position - index;
+      const current = (index - pendingStartFrame) * inputFrameBytes;
+      const next = (Math.min(index + 1, endFrame - 1) - pendingStartFrame) * inputFrameBytes;
+      for (const channelOffset of [0, rightOffset]) {
+        const sample =
+          pending.readInt16LE(current + channelOffset) * (1 - fraction) +
+          pending.readInt16LE(next + channelOffset) * fraction;
+        output.writeInt16LE(Math.round(sample), offset);
+        offset += BYTES_PER_SAMPLE;
+      }
+    }
+    const nextFrame = Math.min(
+      Math.floor((outputFrames * format.sampleRate) / DISCORD_OUTPUT_SAMPLE_RATE),
+      endFrame,
+    );
+    pending = pending.subarray((nextFrame - pendingStartFrame) * inputFrameBytes);
+    pendingStartFrame = nextFrame;
+    return output;
+  };
+
+  return {
+    push(chunk: Buffer): Buffer {
+      pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      return convert(false);
+    },
+    flush(): Buffer {
+      const tail = convert(true);
+      const partialFrame = outputFrames % DISCORD_OUTPUT_FRAME_SAMPLES;
+      const paddingFrames = partialFrame === 0 ? 0 : DISCORD_OUTPUT_FRAME_SAMPLES - partialFrame;
+      return Buffer.concat([tail, Buffer.alloc(paddingFrames * outputFrameBytes)]);
+    },
+  };
+}
+
+function isAudioDelta(delta: unknown): delta is AudioDelta {
+  return typeof delta === "object" && delta !== null && "type" in delta && delta.type === "audio";
 }
 
 export function createGeminiSpeechSynthesizer(
@@ -213,18 +193,19 @@ export function createGeminiSpeechSynthesizer(
     })();
 
   return {
-    async synthesize(text: string, signal?: AbortSignal): Promise<Buffer> {
+    async *synthesize(text: string, signal?: AbortSignal): AsyncGenerator<Buffer> {
       const trimmed = text.trim();
       if (trimmed === "") {
-        return Buffer.alloc(0);
+        return;
       }
 
       const timeoutSignal = AbortSignal.timeout(TTS_TIMEOUT_MS);
       const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const response = await createInteraction(
+      const events = await createInteraction(
         {
           model: options.model,
           store: false,
+          stream: true,
           input: [
             {
               type: "user_input",
@@ -233,7 +214,8 @@ export function createGeminiSpeechSynthesizer(
           ],
           response_format: {
             type: "audio",
-            mime_type: "audio/wav",
+            // The API streams little-endian samples for this type.
+            mime_type: "audio/l16",
           },
           generation_config: {
             speech_config: [{ voice: options.voice }],
@@ -242,127 +224,148 @@ export function createGeminiSpeechSynthesizer(
         { signal: requestSignal },
       );
 
-      const encoded = response.output_audio?.data;
-      if (!encoded) {
+      let resampler: Pcm16Resampler | null = null;
+      for await (const event of events) {
+        if (event.event_type === "error") {
+          throw new Error(`TTS stream failed: ${event.error?.message ?? "unknown error"}`);
+        }
+        if (!isAudioDelta(event.delta) || !event.delta.data) {
+          continue;
+        }
+        resampler ??= createPcm16To48kStereoResampler({
+          sampleRate: event.delta.sample_rate ?? DEFAULT_TTS_SAMPLE_RATE,
+          channels: event.delta.channels ?? 1,
+        });
+        yield resampler.push(Buffer.from(event.delta.data, "base64"));
+      }
+      requestSignal.throwIfAborted();
+      if (!resampler) {
         throw new Error("TTS response did not include audio data.");
       }
-
-      const rawBytes = Buffer.from(encoded, "base64");
-      const audio = extractPcm16FromAudio(
-        rawBytes,
-        response.output_audio?.sample_rate ?? DEFAULT_TTS_SAMPLE_RATE,
-        response.output_audio?.channels ?? 1,
-      );
-      return resamplePcm16To48kStereo(audio);
+      yield resampler.flush();
     },
   };
 }
 
+interface BufferedSpeech {
+  stream: Readable;
+  /** Resolves once enough audio is buffered to start; false when there is no audio at all. */
+  ready: Promise<boolean>;
+}
+
+function bufferSpeech(chunks: AsyncIterable<Buffer>): BufferedSpeech {
+  const stream = new Readable({ read() {} });
+  // Failures before playback surface through `ready` or `stream.errored`.
+  stream.on("error", () => {});
+
+  const ready = new Promise<boolean>((resolve, reject) => {
+    const pump = async (): Promise<void> => {
+      let bufferedBytes = 0;
+      for await (const chunk of chunks) {
+        if (stream.destroyed) {
+          return;
+        }
+        if (chunk.length === 0) {
+          continue;
+        }
+        stream.push(chunk);
+        bufferedBytes += chunk.length;
+        if (bufferedBytes >= PREBUFFER_BYTES) {
+          resolve(true);
+        }
+      }
+      stream.push(null);
+      resolve(bufferedBytes > 0);
+    };
+    pump().catch((error: unknown) => {
+      stream.destroy(error instanceof Error ? error : new Error(String(error)));
+      reject(error);
+    });
+  });
+  return { stream, ready };
+}
+
 export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
   const sessionAbort = new AbortController();
-  const bytesPerSecond =
-    DISCORD_OUTPUT_SAMPLE_RATE * DISCORD_OUTPUT_CHANNELS * BYTES_PER_SAMPLE;
   let phase: "idle" | "preparing" | "playing" = "idle";
   let queuedText: string | null = null;
-  let prepareAbort: AbortController | null = null;
-  let playAbort: AbortController | null = null;
+  let attemptAbort: AbortController | null = null;
   let stopped = false;
+
+  const deliver = async (text: string, attempt: AbortController): Promise<void> => {
+    const signal = AbortSignal.any([sessionAbort.signal, attempt.signal]);
+    const speech = bufferSpeech(options.synthesizer.synthesize(text, signal));
+    try {
+      const hasAudio = await speech.ready;
+      if (!hasAudio && !signal.aborted) {
+        return;
+      }
+      const acquired =
+        signal.aborted || !options.waitForFloor || (await options.waitForFloor(signal));
+      if (!signal.aborted && !acquired) {
+        options.onDrop?.(text, "busy-timeout");
+        return;
+      }
+      if (!signal.aborted && speech.stream.errored) {
+        throw speech.stream.errored;
+      }
+    } catch (error: unknown) {
+      if (!signal.aborted) {
+        speech.stream.destroy();
+        throw error;
+      }
+    } finally {
+      if (signal.aborted) {
+        speech.stream.destroy();
+      }
+    }
+    if (sessionAbort.signal.aborted) {
+      return;
+    }
+    if (attempt.signal.aborted) {
+      options.onDrop?.(text, "superseded");
+      return;
+    }
+
+    phase = "playing";
+    try {
+      options.onStart?.(text);
+      await options.playPcm(speech.stream, signal);
+    } catch (error: unknown) {
+      if (!signal.aborted) {
+        throw error;
+      }
+    } finally {
+      speech.stream.destroy();
+      options.onPlaybackEnd?.(attempt.signal.aborted);
+    }
+  };
 
   const drain = async (): Promise<void> => {
     if (phase !== "idle" || stopped) {
       return;
     }
-    try {
-      while (!stopped && queuedText !== null) {
-        const nextText = queuedText;
-        queuedText = null;
-        phase = "preparing";
-        const attemptAbort = new AbortController();
-        prepareAbort = attemptAbort;
-        const prepareSignal = AbortSignal.any([sessionAbort.signal, attemptAbort.signal]);
-        let pcm: Buffer;
-
-        try {
-          pcm = await options.synthesizer.synthesize(nextText, prepareSignal);
-        } catch (error: unknown) {
-          prepareAbort = null;
-          if (stopped || sessionAbort.signal.aborted) {
-            return;
-          }
-          if (attemptAbort.signal.aborted) {
-            options.onDrop?.(nextText, "superseded");
-            continue;
-          }
+    while (!stopped && queuedText !== null) {
+      const text = queuedText;
+      queuedText = null;
+      phase = "preparing";
+      const attempt = new AbortController();
+      attemptAbort = attempt;
+      try {
+        await deliver(text, attempt);
+      } catch (error: unknown) {
+        if (!stopped) {
           options.onError(error);
-          continue;
         }
-
-        if (stopped || sessionAbort.signal.aborted) {
-          prepareAbort = null;
-          return;
-        }
-        if (attemptAbort.signal.aborted) {
-          prepareAbort = null;
-          options.onDrop?.(nextText, "superseded");
-          continue;
-        }
-        if (pcm.length === 0) {
-          prepareAbort = null;
-          continue;
-        }
-
-        if (options.waitForFloor) {
-          const acquired = await options.waitForFloor(prepareSignal);
-          if (stopped || sessionAbort.signal.aborted) {
-            prepareAbort = null;
-            return;
-          }
-          if (attemptAbort.signal.aborted) {
-            prepareAbort = null;
-            options.onDrop?.(nextText, "superseded");
-            continue;
-          }
-          if (!acquired) {
-            prepareAbort = null;
-            options.onDrop?.(nextText, "busy-timeout");
-            continue;
-          }
-        }
-
-        prepareAbort = null;
-        phase = "playing";
-        const currentPlayAbort = new AbortController();
-        playAbort = currentPlayAbort;
-        const playSignal = AbortSignal.any([sessionAbort.signal, currentPlayAbort.signal]);
-        let interrupted = false;
-
-        try {
-          options.onStart?.(nextText, pcm.length / bytesPerSecond);
-          await options.playPcm(pcm, playSignal);
-          interrupted = currentPlayAbort.signal.aborted;
-        } catch (error: unknown) {
-          if (stopped || sessionAbort.signal.aborted) {
-            return;
-          }
-          if (currentPlayAbort.signal.aborted) {
-            interrupted = true;
-          } else {
-            options.onError(error);
-          }
-        } finally {
-          playAbort = null;
-          options.onPlaybackEnd?.(interrupted);
-        }
+      } finally {
+        // Also cancels a synthesis that is still running, such as after a busy-timeout.
+        attempt.abort("finished");
+        attemptAbort = null;
       }
-    } finally {
-      prepareAbort = null;
-      playAbort = null;
-      phase = "idle";
-      if (!stopped && queuedText !== null) {
-        void drain();
-      } else if (!stopped) {
-        options.onIdle?.();
-      }
+    }
+    phase = "idle";
+    if (!stopped) {
+      options.onIdle?.();
     }
   };
 
@@ -378,15 +381,15 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
     },
     cancelPending(): void {
       queuedText = null;
-      if (phase === "preparing" && prepareAbort && !prepareAbort.signal.aborted) {
-        prepareAbort.abort("superseded");
+      if (phase === "preparing") {
+        attemptAbort?.abort("superseded");
       }
     },
     interrupt(): boolean {
-      if (phase !== "playing" || !playAbort || playAbort.signal.aborted) {
+      if (phase !== "playing" || !attemptAbort || attemptAbort.signal.aborted) {
         return false;
       }
-      playAbort.abort("barge-in");
+      attemptAbort.abort("barge-in");
       options.stopPlayback?.();
       return true;
     },
@@ -406,7 +409,7 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
 }
 
 export interface DiscordAudioPlayback {
-  playPcm(pcm48kStereo: Buffer, signal: AbortSignal): Promise<void>;
+  playPcm(pcm48kStereo: Readable, signal: AbortSignal): Promise<void>;
   stop(): void;
   dispose(): void;
 }
@@ -418,6 +421,7 @@ export function createDiscordAudioPlayback(
   const player = createAudioPlayer({
     behaviors: {
       noSubscriber: NoSubscriberBehavior.Stop,
+      maxMissedFrames: MAX_MISSED_FRAMES,
     },
   });
   const subscription = connection.subscribe(player);
@@ -434,8 +438,8 @@ export function createDiscordAudioPlayback(
   });
 
   return {
-    playPcm(pcm48kStereo: Buffer, signal: AbortSignal): Promise<void> {
-      if (signal.aborted || pcm48kStereo.length === 0) {
+    playPcm(pcm48kStereo: Readable, signal: AbortSignal): Promise<void> {
+      if (signal.aborted) {
         return Promise.resolve();
       }
 
@@ -487,7 +491,7 @@ export function createDiscordAudioPlayback(
         signal.addEventListener("abort", onAbort, { once: true });
 
         try {
-          const resource = createAudioResource(Readable.from([pcm48kStereo]), {
+          const resource = createAudioResource(pcm48kStereo, {
             inputType: StreamType.Raw,
           });
           player.play(resource);

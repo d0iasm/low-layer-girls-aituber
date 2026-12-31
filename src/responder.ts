@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 
 export const DEFAULT_GEMINI_REPLY_MODEL = "gemini-3.5-flash-lite";
-export const DEFAULT_REPLY_DEBOUNCE_MS = 600;
+export const DEFAULT_REPLY_DEBOUNCE_MS = 250;
 export const DEFAULT_REPLY_MAX_WAIT_MS = 4000;
 export const DEFAULT_REPLY_PROMPT_PATH = "prompts/system.md";
 const REPLY_TIMEOUT_MS = 30_000;

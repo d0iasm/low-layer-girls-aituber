@@ -36,6 +36,7 @@ import {
 } from "./speaker.js";
 import { createGeminiTranscriber } from "./transcriber.js";
 import { createVoiceFloorDetector } from "./voiceFloor.js";
+import { ignorePaddingOnlyPackets } from "./voiceReceiver.js";
 import { attachVoiceLogger, formatLogLine, type VoiceLoggerHandle } from "./voiceLogger.js";
 
 const VOICE_READY_TIMEOUT_MS = 15_000;
@@ -384,11 +385,13 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
       waitForFloor: (signal) => floorDetector.waitForQuietFloor(signal),
       stopPlayback: () => playback.stop(),
-      onStart: (text, durationSeconds) => {
+      onStart: (text) => {
+        const silenceMs = floorDetector.getSilenceMs();
         floorDetector.setPlaying(true);
         recordSpokenReply(text);
         log("REPLY", text);
-        log("SPEAK", `playing ${durationSeconds.toFixed(2)}s audio`);
+        const delay = silenceMs === null ? "n/a" : `${(silenceMs / 1000).toFixed(2)}s`;
+        log("SPEAK", `started delay=${delay}`);
       },
       onPlaybackEnd: () => {
         floorDetector.setPlaying(false);
@@ -427,6 +430,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     notifySpeakerIdle = () => responder.notifySpeakerIdle();
     recordSpokenReply = (text) => responder.recordSpokenReply(text);
 
+    ignorePaddingOnlyPackets(connection.receiver);
     const logger = attachVoiceLogger(connection.receiver, {
       silenceTimeoutMs: config.silenceTimeoutMs,
       writeLine: (line) => {

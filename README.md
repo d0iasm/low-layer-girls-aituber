@@ -10,7 +10,7 @@ Discord ボイスチャンネル内の参加者から音声を受信し、Gemini
 - ユーザーごとに Opus 音声を同時受信し、受信ログ（`START` / `END`）と Gemini API（`gemini-transcribe-1`）による文字起こし（`TEXT`）を標準出力へ記録
 - 無音・極短区間（0.2 秒未満またはピーク 0.01 未満）の自動スキップ、長発話の 30 秒ごとの分割送信
 - 直近 40 発話の履歴と現在の音声状況をもとに、Gemini API（`gemini-3.5-flash-lite`）で返答要否を判断（見送り時は `SKIP`）
-- 返答は固定クールダウンを使わず、先に `gemini-3.8-flash-lite-tts` で音声合成し、20ms PCM フレームの実音量から検出した会話の隙間（既定 450ms 以上の静寂）に 48kHz ステレオ PCM を再生。待機中に一定時間（既定 4.5 秒）隙間が来ない場合や新しい実質的発話（5 文字以上）が来た場合は発言を取り下げ（`DROP`、履歴にも残さない）。再生中に人間が続けて話し始めた場合（既定 700ms 以上）は再生を止めて譲る（`BARGE`）
+- 返答は固定クールダウンを使わず、`gemini-3.8-flash-lite-tts` でストリーミング音声合成し（冒頭が届いた時点で再生可能）、20ms PCM フレームの実音量から検出した会話の隙間（既定 450ms 以上の静寂）に 48kHz ステレオ PCM を再生。待機中に一定時間（既定 4.5 秒）隙間が来ない場合や新しい実質的発話（5 文字以上）が来た場合は発言を取り下げ（`DROP`、履歴にも残さない）。再生中に人間が続けて話し始めた場合（既定 700ms 以上）は再生を止めて譲る（`BARGE`）
 
 ※Discord の Bot による音声受信は公式サポート対象外（ライブラリ側実装）のため、参加者の同意を得た開発用サーバーで利用してください。また、Gemini API の無料枠は入力音声が Google のサービス改善に利用される場合があります。
 
@@ -42,7 +42,7 @@ npm run setup
 入力した秘密情報は画面に表示されず、Discord と Gemini の API で有効性を確認してから `.env`（権限 `0600`、Git 管理外）に保存されます。Application ID と Server ID は自動で設定されます。再実行すると、保存済みの値を残したまま一部だけ変更できます。手動で設定する場合は `.env.example` を `.env` にコピーして編集してください。
 
 - 必須: `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`GEMINI_API_KEY`（いずれもログ出力時は自動でマスクされます）
-- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Kore`）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `1000`）、`REPLY_DEBOUNCE_MS`（既定 `600`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`
+- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Kore`）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`
 
 ## 起動と確認
 
@@ -59,8 +59,10 @@ npm run dev
 [2026-12-20T00:00:05.890Z] [END  ] Aさん (111111111111111111) duration=1.42s packets=71 opus=4820B pcm=136320B peak=0.312
 [2026-12-20T00:00:06.420Z] [TEXT ] Aさん (111111111111111111) [00:00:03Z] こんにちは、テストです。
 [2026-12-20T00:00:09.010Z] [REPLY] こんにちは！ちゃんと聞こえてますよ。
-[2026-12-20T00:00:09.780Z] [SPEAK] playing 2.10s audio
+[2026-12-20T00:00:09.780Z] [SPEAK] started delay=2.10s
 ```
+
+- `SPEAK` の `delay` は、最後に人の声を検出してから再生を始めるまでの時間です。
 
 - 音声は 48kHz から 16kHz モノラル WAV に変換し、サーバー側保存なし（`store: false`）で送信します。ローカルへの音声ファイル保存は行いません。
 - Bot 自身の音声がマイクへ回り込んでループしないよう、ヘッドホン・イヤホンの利用を推奨します。
@@ -83,10 +85,11 @@ npm run dev
 - `src/discord.ts`: スラッシュコマンド登録、VC の自動参加・追従・自動退出、文字起こし・返答・再生呼び出し
 - `src/chatLogger.ts`: Discord チャット向けログのフィルタリング・バッチ送信・文字数分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、デコード、発話切り出し、ログ整形
+- `src/voiceReceiver.ts`: 音声を含まないパディングのみの RTP パケットの除外
 - `src/transcriber.ts`: 16kHz WAV 変換と Gemini Interactions API による文字起こし
 - `src/responder.ts`: 直近履歴の時系列管理、デバウンス＋最大待ち時間制御、Gemini Interactions API による返答生成
 - `src/voiceFloor.ts`: 20ms PCM 音量からのリアルタイム発話・隙間検出、バージイン判定
-- `src/speaker.ts`: Gemini Interactions API による音声合成、48kHz ステレオ PCM 変換、隙間待ち・取り下げ・割り込み停止付き再生
+- `src/speaker.ts`: Gemini Interactions API によるストリーミング音声合成、48kHz ステレオ PCM 変換、隙間待ち・取り下げ・割り込み停止付き再生
 - `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env` への保存
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: 返答判断・出力形式などのシステムプロンプト

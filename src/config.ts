@@ -37,7 +37,7 @@ export interface AppConfig {
   debugVoice: boolean;
 }
 
-const DEFAULT_SILENCE_TIMEOUT_MS = 1000;
+const DEFAULT_SILENCE_TIMEOUT_MS = 500;
 const MIN_SILENCE_TIMEOUT_MS = 100;
 const MAX_SILENCE_TIMEOUT_MS = 30_000;
 const MIN_REPLY_DEBOUNCE_MS = 100;

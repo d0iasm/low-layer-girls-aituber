@@ -17,10 +17,10 @@ import {
   DISCORD_OUTPUT_FRAME_BYTES,
   createGeminiSpeechSynthesizer,
   createVoiceSpeaker,
-  extractPcm16FromAudio,
-  resamplePcm16To48kStereo,
+  createPcm16To48kStereoResampler,
   type ReplyDropReason,
   type SpeechInteractionParams,
+  type SpeechStreamEvent,
 } from "./speaker.js";
 import {
   TRANSCRIBE_SAMPLE_RATE,
@@ -39,6 +39,7 @@ import {
   type CapturedUtterance,
   type VoiceReceiverLike,
 } from "./voiceLogger.js";
+import { ignorePaddingOnlyPackets } from "./voiceReceiver.js";
 import prism from "prism-media";
 
 function createFakeReceiver() {
@@ -145,7 +146,7 @@ test("loadConfig validates required variables, Gemini defaults, and redaction", 
   assert.equal(config.geminiReplyModel, "gemini-3.5-flash-lite");
   assert.equal(config.geminiTtsModel, "gemini-3.8-flash-lite-tts");
   assert.equal(config.geminiTtsVoice, "Kore");
-  assert.equal(config.replyDebounceMs, 600);
+  assert.equal(config.replyDebounceMs, 250);
   assert.equal(config.replyMaxWaitMs, 4000);
   assert.equal(config.voiceQuietGapMs, 450);
   assert.equal(config.voiceHoldMaxMs, 4500);
@@ -153,7 +154,7 @@ test("loadConfig validates required variables, Gemini defaults, and redaction", 
   assert.equal(config.characterPromptPath, "prompts/character.md");
   assert.equal(config.replyPromptPath, "prompts/system.md");
   assert.deepEqual(config.geminiLanguageCodes, ["ja-JP"]);
-  assert.equal(config.silenceTimeoutMs, 1000);
+  assert.equal(config.silenceTimeoutMs, 500);
   assert.equal(config.debugVoice, true);
 
   assert.throws(
@@ -611,56 +612,135 @@ test("createConversationResponder orders chronologically, highlights new utteran
   gatedResponder.stop();
 });
 
-test("extractPcm16FromAudio, resamplePcm16To48kStereo, and createGeminiSpeechSynthesizer convert 24kHz WAV to padded 48kHz stereo PCM", async () => {
-  const pcm24k = Buffer.alloc(2 * 2);
-  pcm24k.writeInt16LE(1000, 0);
-  pcm24k.writeInt16LE(2000, 2);
-  const wav = encodeWavPcm16(pcm24k, 24_000, 1);
+async function* asChunks(...chunks: Buffer[]): AsyncGenerator<Buffer> {
+  yield* chunks;
+}
 
-  // Insert an extra LIST chunk before data to ensure chunk scanning works
-  const listChunk = Buffer.from("LIST\x04\x00\x00\x00test", "ascii");
-  const wavWithList = Buffer.concat([wav.subarray(0, 36), listChunk, wav.subarray(36)]);
-  wavWithList.writeUInt32LE(wavWithList.length - 8, 4);
+async function readAll(chunks: AsyncIterable<Buffer>): Promise<Buffer> {
+  const collected: Buffer[] = [];
+  for await (const chunk of chunks) {
+    collected.push(chunk);
+  }
+  return Buffer.concat(collected);
+}
 
-  const extracted = extractPcm16FromAudio(wavWithList);
-  assert.equal(extracted.sampleRate, 24_000);
-  assert.equal(extracted.channels, 1);
-  assert.equal(extracted.pcm.length, 4);
+test("createPcm16To48kStereoResampler gives the same padded output wherever chunks are split", () => {
+  const pcm24k = Buffer.alloc(50 * 2);
+  for (let i = 0; i < 50; i += 1) {
+    pcm24k.writeInt16LE(1000 * (i % 7), i * 2);
+  }
+  const whole = createPcm16To48kStereoResampler({ sampleRate: 24_000, channels: 1 });
+  const expected = Buffer.concat([whole.push(pcm24k), whole.flush()]);
+  assert.equal(expected.length, DISCORD_OUTPUT_FRAME_BYTES);
+  assert.equal(expected.readInt16LE(0), 0);
+  assert.equal(expected.readInt16LE(4), 500);
+  assert.equal(expected.readInt16LE(6), 500);
+  assert.equal(expected.readInt16LE(8), 1000);
+  assert.equal(expected.readInt16LE(100 * 4), 0);
 
-  const resampled = resamplePcm16To48kStereo(extracted);
-  assert.equal(resampled.length, DISCORD_OUTPUT_FRAME_BYTES);
-  assert.equal(resampled.readInt16LE(0), 1000);
-  assert.equal(resampled.readInt16LE(2), 1000);
-  assert.equal(resampled.readInt16LE(4), 1500);
-  assert.equal(resampled.readInt16LE(6), 1500);
-  assert.equal(resampled.readInt16LE(8), 2000);
-  assert.equal(resampled.readInt16LE(12), 2000);
-  assert.equal(resampled.readInt16LE(16), 0);
+  for (const size of [1, 3, 8, 33]) {
+    const split = createPcm16To48kStereoResampler({ sampleRate: 24_000, channels: 1 });
+    const parts: Buffer[] = [];
+    for (let offset = 0; offset < pcm24k.length; offset += size) {
+      parts.push(split.push(pcm24k.subarray(offset, offset + size)));
+    }
+    parts.push(split.flush());
+    assert.deepEqual(Buffer.concat(parts), expected);
+  }
+});
 
-  // Headerless raw PCM fallback
-  const raw = extractPcm16FromAudio(pcm24k, 24_000, 1);
-  assert.equal(raw.sampleRate, 24_000);
-  assert.equal(raw.pcm.length, 4);
-
+test("createGeminiSpeechSynthesizer streams audio deltas and rejects failed or empty streams", async () => {
   const calls: SpeechInteractionParams[] = [];
+  let events: SpeechStreamEvent[] = [];
   const synthesizer = createGeminiSpeechSynthesizer({
     apiKey: "dummy",
     model: "gemini-3.8-flash-lite-tts",
     voice: "Kore",
     createInteraction: async (params) => {
       calls.push(params);
-      return { output_audio: { data: wav.toString("base64"), mime_type: "audio/wav" } };
+      return (async function* () {
+        yield* events;
+      })();
     },
   });
 
-  const pcmOut = await synthesizer.synthesize("こんにちは");
-  assert.equal(pcmOut.length, DISCORD_OUTPUT_FRAME_BYTES);
-  assert.equal(calls.length, 1);
+  const delta = { type: "audio", data: Buffer.alloc(480 * 2).toString("base64"), sample_rate: 24_000 };
+  events = [
+    { event_type: "step.start" },
+    { event_type: "step.delta", delta },
+    { event_type: "step.delta", delta },
+  ];
+  const pcm = await readAll(synthesizer.synthesize("こんにちは"));
+  assert.equal(pcm.length, 2 * DISCORD_OUTPUT_FRAME_BYTES);
   assert.equal(calls[0]!.model, "gemini-3.8-flash-lite-tts");
   assert.equal(calls[0]!.store, false);
-  assert.deepEqual(calls[0]!.response_format, { type: "audio", mime_type: "audio/wav" });
+  assert.equal(calls[0]!.stream, true);
+  assert.deepEqual(calls[0]!.response_format, { type: "audio", mime_type: "audio/l16" });
   assert.deepEqual(calls[0]!.generation_config, { speech_config: [{ voice: "Kore" }] });
   assert.equal(calls[0]!.input[0]!.content[0]!.text, "こんにちは");
+
+  events = [{ event_type: "error", error: { message: "quota" } }];
+  await assert.rejects(readAll(synthesizer.synthesize("a")), /quota/);
+  events = [];
+  await assert.rejects(readAll(synthesizer.synthesize("a")), /did not include audio/);
+});
+
+test("createVoiceSpeaker starts playback before synthesis finishes and reports mid-stream failures", async () => {
+  let release!: () => void;
+  const started: string[] = [];
+  const errors: unknown[] = [];
+  let received = 0;
+  const speaker = createVoiceSpeaker({
+    synthesizer: {
+      async *synthesize() {
+        yield Buffer.alloc(48_000);
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        throw new Error("stream broke");
+      },
+    },
+    async playPcm(pcm) {
+      for await (const chunk of pcm) {
+        received += (chunk as Buffer).length;
+      }
+    },
+    onStart: (text) => started.push(text),
+    onError: (error) => errors.push(error),
+  });
+  speaker.speak("early");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(started, ["early"]);
+  assert.equal(received, 48_000);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.match(String(errors[0]), /stream broke/);
+  assert.equal(speaker.isBusy(), false);
+  speaker.stop();
+});
+
+test("ignorePaddingOnlyPackets drops padding-only RTP packets and passes the rest through", () => {
+  const parsed: Buffer[] = [];
+  const receiver = {
+    // Stands in for transport decryption: the payload follows the 12-byte header.
+    decrypt: (buffer: Buffer) => buffer.subarray(12),
+    parsePacket(buffer: Buffer): Buffer | null {
+      parsed.push(buffer);
+      return buffer;
+    },
+  };
+  ignorePaddingOnlyPackets(receiver);
+  const packet = (firstByte: number, payload: number[]): Buffer =>
+    Buffer.from([firstByte, 0x78, ...new Array<number>(10).fill(0), ...payload]);
+  const parse = (buffer: Buffer) =>
+    receiver.parsePacket.call(receiver, buffer, ...([] as unknown as []));
+
+  assert.equal(parse(packet(0xa0, [0, 0, 3])), null);
+  assert.equal(parsed.length, 0);
+  const padded = packet(0xa0, [9, 9, 0, 2]);
+  assert.equal(parse(padded), padded);
+  const plain = packet(0x80, [9, 9, 9, 3]);
+  assert.equal(parse(plain), plain);
 });
 
 test("createVoiceSpeaker plays sequentially, keeps only the latest queued reply, and stops cleanly", async () => {
@@ -672,16 +752,16 @@ test("createVoiceSpeaker plays sequentially, keeps only the latest queued reply,
 
   const speaker = createVoiceSpeaker({
     synthesizer: {
-      async synthesize(text) {
+      async *synthesize(text) {
         synthesized.push(text);
         if (text === "fail") {
           throw new Error("tts boom");
         }
-        return Buffer.from(text, "utf8");
+        yield Buffer.from(text, "utf8");
       },
     },
     playPcm(pcm) {
-      const label = pcm.toString("utf8");
+      const label = String(pcm.read());
       played.push(label);
       if (label === "first") {
         return new Promise<void>((resolve) => {
@@ -807,9 +887,7 @@ test("createVoiceSpeaker drops prepared replies on busy-timeout or cancelPending
 
   const speaker = createVoiceSpeaker({
     synthesizer: {
-      async synthesize(text) {
-        return Buffer.from(text, "utf8");
-      },
+      synthesize: (text) => asChunks(Buffer.from(text, "utf8")),
     },
     waitForFloor(signal) {
       if (floorMode === "timeout") {
