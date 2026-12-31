@@ -779,7 +779,7 @@ export function createConversationResponder(
       memory?.promptText(),
       options.browser ? formatBrowserStatus(browseRuns, currentNow) : undefined,
       reportRun
-        ? `頼まれて調べていた「${reportRun.task}」の結果が出た（上の「ブラウザ」）。まだ 2 人に伝えていないので、要点を 1〜2 文・90 文字以内のセリフで伝える。調べられなかったときは、そのことを短く伝える。「最新の発話」でもういい・やめてと言われていたときだけ ${NO_REPLY_TOKEN}。${BROWSE_TOKEN} は使わない。`
+        ? `頼まれて調べていた「${reportRun.task}」の結果が出た（上の「ブラウザ」）。まだ 2 人に伝えていないので、結論から先に、3〜4 文・150 文字前後（長くても 180 文字以内）のセリフで伝える。1 文ずつ短く区切り、短く言えることは短く言う。調べられなかったときは、そのことを短く伝える。「最新の発話」でもういい・やめてと言われていたときだけ ${NO_REPLY_TOKEN}。${BROWSE_TOKEN} は使わない。`
         : undefined,
       options.getClaudeStatus?.(),
     );
