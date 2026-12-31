@@ -90,8 +90,13 @@ const ELBOW_TAPER = 44;
 const ELBOW_WIDTH = 0.86;
 // how far toward the joint the edge on the inside of the bend runs (1 = all the way)
 const CROOK_DEPTH = 0.85;
+// The corner of the elbow on the outside of the bend is cut off straight across at this distance
+// from the joint, against the half width of the sleeve there.
+const ELBOW_POINT = 1.18;
 // how much of the cloth above the joint of the shoulder is drawn in when the held-out arm hangs
-const SHOULDER_DRAW = 0.55;
+const SHOULDER_DRAW = 0.25;
+// and how much of the cloth under the arm
+const UNDER_DRAW = 0.62;
 // A small gesture takes about a third of a second to form, like the head.
 const ARM_STIFFNESS = 7;
 // Raising a hand takes most of a second, so a large move goes on a softer spring; the forearm and
@@ -992,6 +997,7 @@ export class Avatar2DView {
         acrossAxis: [sign * part.bendAxis[1], -part.bendAxis[0]],
         elbowTurn: sign * (arm.angles[1] - arm.angles[0] - (part.fore - part.upper)),
         // which side of the sleeve is on the inside of the bend (the sign of across the arm there)
+        bend: Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper)),
         crook: Math.sign(arm.angles[1] - arm.angles[0] - (part.fore - part.upper)),
         // (only an elbow bent past a right angle has the crease: before that, the sleeves of the
         // upper arm and the forearm meet in the crook and nothing is carried across)
@@ -1045,6 +1051,7 @@ export class Avatar2DView {
         [x, y] = turn(x, y, at, Math.cos(hand * set.wristTurn), Math.sin(hand * set.wristTurn));
       }
       const elbowTurn = past * (straight ? set.straightTurn : set.elbowTurn);
+      let point = 0;
       if (!straight && set.gather > 0) {
         // Where the sleeve folds, the cloth is gathered toward the joint before it is turned, the
         // more the sharper the bend: the outside of the elbow then goes round the joint at the
@@ -1055,10 +1062,11 @@ export class Avatar2DView {
         if (from > -ELBOW_TAPER && from < set.fold[1] + 16) {
           // (the joint is not in the middle of the sleeve as it is drawn: the sleeve is also moved
           // across so that it is, and goes round the joint as far out on one side as on the other)
-          const { middle, half } = set.joint;
+          const { middle } = set.joint;
           const across = weights.elbowAcross[index] - middle;
-          const wide = Math.max(0, Math.abs(across) - half * ELBOW_WIDTH);
-          const less = (middle + Math.sign(across) * wide) * set.gather * smooth(-ELBOW_TAPER, 0, from) * (1 - smooth(set.fold[1] * 0.4, set.fold[1] + 16, from));
+          // (the whole width is made narrower in the same measure, so the line of the outline
+          // keeps its thickness)
+          const less = (middle + across * (1 - ELBOW_WIDTH)) * set.gather * smooth(-ELBOW_TAPER, 0, from) * (1 - smooth(set.fold[1] * 0.4, set.fold[1] + 16, from));
           x += set.acrossAxis[0] * less;
           y += set.acrossAxis[1] * less;
         }
@@ -1073,6 +1081,20 @@ export class Avatar2DView {
             x += set.acrossAxis[0] * less;
             y += set.acrossAxis[1] * less;
           }
+          // On the outside of the bend the cloth is drawn tight over the point of the elbow: the
+          // edges of the upper arm and the forearm run on nearly straight and meet in a corner,
+          // as on the sample avatars, and do not go round the joint in an arc. (A corner that
+          // would lie far out, when the arm is folded, is cut off.)
+          if (inside < 0) {
+            const turned = past * set.bend;
+            const corner = Math.min(
+              1 / Math.cos(Math.min(1.4, turned)),
+              1 / Math.cos(Math.min(1.4, set.bend - turned)),
+              ELBOW_POINT / Math.cos(Math.min(1.4, Math.abs(turned - set.bend / 2))),
+            );
+            // (taken out from the joint once the cloth is turned, below)
+            point = (corner - 1) * set.gather * smooth(0, set.joint.half * 0.3, -inside);
+          }
           const part = from / (from < 0 ? set.fold[0] : set.fold[1]);
           const less = from * (1 - part * part) * set.gather;
           x -= set.bendAxis[0] * less;
@@ -1080,13 +1102,26 @@ export class Avatar2DView {
         }
       }
       if (elbowTurn !== 0) [x, y] = turn(x, y, elbowNow, Math.cos(elbowTurn), Math.sin(elbowTurn));
+      if (point > 0) {
+        x += (x - elbowNow[0]) * point;
+        y += (y - elbowNow[1]) * point;
+      }
       if (set.drop > 0) {
         const above = -weights.shoulderAcross[index];
+        const along = weights.shoulderAlong[index];
         if (above > 0) {
-          const along = weights.shoulderAlong[index];
           const less = above * SHOULDER_DRAW * set.drop * smooth(-50, 0, along) * (1 - smooth(50, 130, along));
           x += set.downAxis[0] * less;
           y += set.downAxis[1] * less;
+        } else {
+          // Under the arm, the held-out drawing has the full width of the sleeve and the cloth
+          // that runs from it down to the side of the body. When the arm hangs, that cloth is
+          // folded away between the arm and the body: it is drawn in toward the line of the arm,
+          // so the upper arm lies beside the body, as on the sample avatars, and its lower edge
+          // is not seen as a line across the front of the body.
+          const less = -above * UNDER_DRAW * set.drop * smooth(-70, -20, along) * (1 - smooth(set.part.upperLength * 0.55, set.part.upperLength * 0.95, along));
+          x -= set.downAxis[0] * less;
+          y -= set.downAxis[1] * less;
         }
       }
       const upper = weights.shoulder[index];
