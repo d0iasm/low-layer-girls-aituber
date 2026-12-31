@@ -84,7 +84,7 @@ test("chat feed lists recent posts, prefetches images, and loads attachments on 
   assert.deepEqual(calls, [`${CDN}/a.png`]);
 
   const index = feed.formatIndex()!;
-  assert.match(index, /^\[11:59:00Z\] #main hikalium: アバター候補 だよ ［添付: F1 a\.png（画像 512x768, 2KB）/);
+  assert.match(index, /^\[20:59:00\] #main hikalium: アバター候補 だよ ［添付: F1 a\.png（画像 512x768, 2KB）/);
   assert.match(index, /F2 notes\.txt（テキストファイル, 1KB）/);
   assert.match(index, /F3 noa\.vrm（開けない形式, 4\.8MB）/);
 
@@ -235,6 +235,10 @@ test("responder opens attachments only when the model asks, and never speaks the
   assert.equal(skips, 2);
   plain.stop();
 
+  assert.match(
+    formatConversationPrompt([], [], new Date("2026-12-31T15:30:00Z"), null),
+    /2027年1月1日金曜日 00:30:00/,
+  );
   assert.doesNotMatch(formatConversationPrompt([], [], new Date(), null), /チャット投稿/);
   assert.match(formatConversationPrompt([], [], new Date(), null, 450, null), /見える投稿はまだない/);
 
