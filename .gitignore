@@ -11,6 +11,7 @@ share/*
 !share/README.md
 avatar/*
 !avatar/README.md
+!avatar/samples/
 memory/*
 !memory/README.md
 .state/
