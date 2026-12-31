@@ -357,7 +357,7 @@ test("debug server serves the avatar model, its replacement, the scripts and the
     const script = await get(server.port, "/avatar.js");
     assert.equal(script.status, 200);
     assert.match(String(script.headers["content-type"]), /text\/javascript/);
-    for (const path of ["/speechBubble.js", "/avatarZoom.js"]) {
+    for (const path of ["/speechBubble.js", "/avatarZoom.js", "/asmStream.js"]) {
       const module = await get(server.port, path);
       assert.equal(module.status, 200, path);
       assert.match(String(module.headers["content-type"]), /text\/javascript/);

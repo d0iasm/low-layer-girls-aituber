@@ -23,6 +23,7 @@ const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type
   ["/avatar2d.js", "avatar2d.js", "text/javascript; charset=utf-8"],
   ["/speechBubble.js", "speechBubble.js", "text/javascript; charset=utf-8"],
   ["/avatarZoom.js", "avatarZoom.js", "text/javascript; charset=utf-8"],
+  ["/asmStream.js", "asmStream.js", "text/javascript; charset=utf-8"],
   ["/avatar2d/meta.json", "avatar2d/meta.json", "application/json; charset=utf-8"],
   ...AVATAR_2D_PARTS.map(
     (name) => [`/avatar2d/${name}.png`, `avatar2d/${name}.png`, "image/png"] as const,

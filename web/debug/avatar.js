@@ -22,6 +22,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { Avatar2DView } from "./avatar2d.js";
 import { createSpeechBubble } from "./speechBubble.js";
 import { createAvatarZoom } from "./avatarZoom.js";
+import { createAsmStream } from "./asmStream.js";
 import {
   VRMExpression,
   VRMExpressionMorphTargetBind,
@@ -42,6 +43,10 @@ const MODEL_POLL_MS = 10_000;
 // bot while the mouth is open counts as a stall. (A short limit would make the mouth flap between
 // the value and closed whenever updates arrive late: the tremor memelium fixed in 88b3f90.)
 const MOUTH_STALLED_MS = 1000;
+
+// Where the mouth is on a head, as fractions of the height from the head bone to the crown.
+const MOUTH_HEIGHT = 0.135;
+const MOUTH_DEPTH = 0.42;
 
 const mix = (a, b, t) => a + (b - a) * t;
 const clamp = (x, limit = 1) => Math.max(-limit, Math.min(limit, x));
@@ -114,6 +119,11 @@ function preparePortrait(vrm) {
     origin: vrm.scene.position.clone(),
     // A little below the collarbone, where the speech bubble goes.
     chest: new Vector3(head.x, shoulders.y - span * 0.13, head.z),
+    // The mouth as a point that moves with the head bone: on the front of the face, a little
+    // above the base of the skull. Used by effects that come out of the mouth.
+    mouth: rig
+      .getRawBoneNode("head")
+      .worldToLocal(new Vector3(head.x, head.y + (crown - head.y) * MOUTH_HEIGHT, head.z + (crown - head.y) * MOUTH_DEPTH)),
   };
 }
 
@@ -309,6 +319,7 @@ class AvatarView {
     this.portrait = { center: new Vector3(), height: 1, headWidth: 1, origin: new Vector3() };
     this.angles = new Euler(0, 0, 0, "YXZ");
     this.rotation = new Quaternion();
+    this.mouthPoint = new Vector3();
     this.generation = 0;
     this.aspect = 1;
     this.width = 0;
@@ -381,6 +392,14 @@ class AvatarView {
       x: 0.5 + (chest.x - camera.position.x) / (camera.right - camera.left),
       y: 0.5 - (chest.y - camera.position.y) / (camera.top - camera.bottom),
     };
+  }
+
+  /** Where the mouth is in the view right now, as fractions of its width and height. */
+  mouthAnchor() {
+    const head = this.avatar?.humanoid.getRawBoneNode("head");
+    if (!head || !this.portrait.mouth || this.width === 0) return null;
+    const point = head.localToWorld(this.mouthPoint.copy(this.portrait.mouth)).project(this.camera);
+    return { x: (point.x + 1) / 2, y: (1 - point.y) / 2 };
   }
 
   render(pose, delta) {
@@ -775,12 +794,19 @@ if (view || view2d) {
       // The bubble sits on the chest of whichever avatar is shown, in the zoomed element, so it
       // stays there through zooming and dragging. The resting place, not the sway, to stay readable.
       bubble.place(shown?.chestAnchor?.() ?? null, stage);
+      asm.update(now, shown?.mouthAnchor?.() ?? null, pose.open);
     }
   };
   requestAnimationFrame(draw);
 }
 
 // For checks from the browser console and automated tests.
+// --- assembly code streaming out of the mouth while speaking
+const asm = createAsmStream({
+  layer: document.getElementById("avatar-asm"),
+  toggle: document.getElementById("avatar-asm-toggle"),
+});
+
 // --- maximize: the panel alone on the whole screen, with its controls. Esc or the button returns.
 const maximizeEl = document.getElementById("avatar-maximize");
 function toggleMaximize() {
@@ -798,4 +824,4 @@ document.addEventListener("fullscreenchange", () => {
 });
 if (!panel.requestFullscreen) maximizeEl.hidden = true;
 
-window.noaAvatar = { motion, view, view2d, zoom, bubble };
+window.noaAvatar = { motion, view, view2d, zoom, bubble, asm };

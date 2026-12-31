@@ -105,6 +105,14 @@
     max-height: 4.35em; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap;
   }
   #avatar-bubble[data-state="done"] { opacity: 0.85; }
+  #avatar-asm { position: absolute; inset: 0; pointer-events: none; }
+  .asm-line {
+    position: absolute; white-space: pre; opacity: 0; will-change: transform, opacity;
+    font: 700 clamp(11px, 2.9cqw, 24px)/1.2 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    color: #16224a;
+    /* 白いふちどりで、髪や服、透過背景の上でも読めるようにする */
+    text-shadow: 0 0 3px #fff, 0 0 3px #fff, 1px 1px 0 #fff, -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff;
+  }
   #avatar-bar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px;
     border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
@@ -199,6 +207,8 @@
       <div id="avatar-view">
         <canvas id="avatar-canvas"></canvas>
         <canvas id="avatar-canvas-2d"></canvas>
+        <!-- 口から流れ出るアセンブリコード（web/debug/asmStream.js）。ふきだしより奥に置く -->
+        <div id="avatar-asm" aria-hidden="true"></div>
         <!-- 話している内容のふきだし（web/debug/speechBubble.js）。胸元に重ね、拡大や移動についていく -->
         <div id="avatar-bubble" hidden><div id="avatar-bubble-text"></div></div>
       </div>
@@ -222,6 +232,7 @@
         <span id="avatar-delay-value"></span>
       </label>
       <label title="話している内容を、声に合わせてふきだしで表示します"><input id="avatar-bubble-toggle" type="checkbox" checked>ふきだし</label>
+      <label title="話している間、口からアセンブリコードが流れ出ます"><input id="avatar-asm-toggle" type="checkbox" checked>アセンブリ</label>
       <button id="avatar-test" type="button">口のテスト</button>
     </div>
   </aside>

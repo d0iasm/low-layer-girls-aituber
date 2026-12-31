@@ -179,6 +179,32 @@ export class Avatar2DView {
     return { x: (CHEST.x - view.x) / view.w, y: (CHEST.y - view.y) / view.h };
   }
 
+  /**
+   * Where the mouth is in the view right now, as fractions of its width and height. It reads the
+   * deformed mesh, so it follows the head however the head is moved.
+   */
+  mouthAnchor() {
+    if (!this.ready || this.width === 0 || !this.rest || !this.positions) return null;
+    const { rest, positions } = this;
+    const mouth = this.meta.mouth;
+    if (this.mouthVertex === undefined) {
+      let best = Infinity;
+      for (let k = 0; k < rest.length; k += 2) {
+        const distance = (rest[k] - mouth.x) ** 2 + (rest[k + 1] - mouth.y) ** 2;
+        if (distance < best) {
+          best = distance;
+          this.mouthVertex = k;
+        }
+      }
+    }
+    const k = this.mouthVertex;
+    const view = this.frame();
+    return {
+      x: (positions[k] + 1) / 2 + (mouth.x - rest[k]) / view.w,
+      y: (1 - positions[k + 1]) / 2 + (mouth.y - rest[k + 1]) / view.h,
+    };
+  }
+
   /** Moves the mouth toward what the pose asks for, no faster than a mouth moves. */
   moveMouth(pose, delta) {
     const total = pose.vowels.reduce((a, b) => a + b, 0) || 1;

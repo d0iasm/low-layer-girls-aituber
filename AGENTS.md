@@ -27,6 +27,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `web/debug/avatar.js`: デバッグ画面のアバター表示（VRM の読み込み・構図・表情の駆動は memelium の移植、口は Bot からの通知、まばたき・視線・揺れはページ内で生成）。`three` と `@pixiv/three-vrm` は `node_modules` から `/vendor/*` として配信する
 - `web/debug/avatar2d.js`・`web/debug/avatar2d/`: デバッグ画面の 2D アバター（1 枚のイラストをメッシュで変形する。目はパーツを差し替え、口は 1 つの形を数値で開閉して描く。頭と口の動きには人の可動範囲と速さの上限がある。3D と同じポーズで動く）。パーツは `scripts/avatar2d/` の `generate_variants.cjs`（表情差分の生成）と `build_assets.py`（切り出し）で作る
 - `web/debug/speechBubble.js`: 話している内容のふきだし（Bot が送る返答の本文と、再生位置から求めた「何文字目まで話したか」を表示する。2D・3D の描画とは独立）
+- `web/debug/asmStream.js`: 話している間に口からアセンブリコードが流れ出る演出（命令の一覧もここ。実在する正しい書き方のものだけを入れる。口の位置と開きは `avatar.js` から毎フレーム渡す）
 - `web/debug/avatarZoom.js`: アバターの拡大・縮小と移動（キャンバスを入れた枠の大きさと位置を変える。描画側は枠の大きさに追従するだけ）
 - `avatar/`: デバッグ画面に表示する VRM の置き場所（`noa.vrm`、なければ `placeholder.vrm`。中身は Git 管理外）
 - `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env`（`0600`）への保存（依存パッケージなし、値は表示しない）
