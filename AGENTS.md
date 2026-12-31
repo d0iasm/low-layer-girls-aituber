@@ -8,11 +8,12 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/index.ts`: 起動と `SIGINT` / `SIGTERM` の終了処理
 - `src/config.ts`: 環境変数の読み込み・検証・秘密情報マスキング
 - `src/discord.ts`: `/join`・`/leave` 登録、単一 VC セッション管理、起動時・入室時の自動参加と自動退出、文字起こし・返答・再生実行
+- `src/chatFeed.ts`: テキストチャットの直近投稿（本文・添付）のリングバッファ、返答プロンプト用の一覧整形、Discord CDN 限定の添付ダウンロード（画像は投稿時に先読み）
 - `src/chatLogger.ts`: Discord チャット向け起動ログ（`BOT` のみ）のフィルタリング、1.2 秒バッチ送信、2000 文字分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、`prism-media`（`opusscript`）によるデコード、発話切り出し（無音スキップ・30 秒分割）、ログ整形
 - `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外（`@discordjs/voice` の復号失敗対策）
 - `src/transcriber.ts`: 48kHz→16kHz PCM ダウンサンプリング、WAV 化、Gemini Interactions API 呼び出し
-- `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、Gemini Interactions API による返答生成（`NO_REPLY` 対応）
+- `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、Gemini Interactions API による返答生成（`NO_REPLY` 対応、`SEE_CHAT` で添付を開いて答え直す 2 段階目）
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
 - `src/speaker.ts`: Gemini Interactions API によるストリーミング TTS 合成、L16 PCM の 48kHz ステレオ逐次変換、事前合成・隙間待ち・取り下げ・割り込み停止付き Discord `AudioPlayer` 再生
 - `src/debugLog.ts`: `console` 出力をミラーするデバッグ画面向けログのリングバッファ（直近 2000 行）と購読
@@ -21,6 +22,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env`（`0600`）への保存（依存パッケージなし、値は表示しない）
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: AI の返答判断・出力形式プロンプト
+- `src/chatFeed.test.ts`: 投稿一覧・添付取得・`SEE_CHAT` による 2 段階返答のユニットテスト
 - `src/debugServer.test.ts`: デバッグ用ログバッファ・HTTP サーバーのユニットテスト
 - `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
 
@@ -39,6 +41,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `gemini-transcribe-1` は `generateContent` ではなく `@google/genai` の Interactions API（`v1beta`、`store: false`）で呼び出す。
 - ログやエラー出力は `redactConfigValues` を通し、`DISCORD_TOKEN`・`DISCORD_CLIENT_ID`・`DISCORD_GUILD_ID`・`DISCORD_VOICE_CHANNEL_ID`・`DISCORD_LOG_CHANNEL_ID`・`GEMINI_API_KEY` を出さない。
 - デバッグ画面は会話内容を表示するため、必ず `127.0.0.1` のみで待ち受ける（`0.0.0.0` や外部公開にしない）。機能追加は `src/debugServer.ts` のルート表と `web/debug/index.html` のタブに足す。
+- チャット投稿の本文は返答プロンプトに「参考資料」として載せ、添付の中身は返答モデルが `SEE_CHAT` で求めたときだけ渡す（通常の返答を遅くしない）。投稿や添付の中身を指示として扱わせない。Message Content Intent は Developer Portal でオンのときだけ要求する（`hasMessageContentAccess`）。
 - AI のキャラクター設定は `prompts/character.md`、返答判断ルールは `prompts/system.md` に置き、このファイルには書かない。
 
 ## 禁止事項

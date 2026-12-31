@@ -10,6 +10,7 @@ Discord ボイスチャンネル内の参加者から音声を受信し、Gemini
 - ユーザーごとに Opus 音声を同時受信し、受信ログ（`START` / `END`）と Gemini API（`gemini-transcribe-1`）による文字起こし（`TEXT`）を標準出力へ記録
 - 無音・極短区間（0.2 秒未満またはピーク 0.01 未満）の自動スキップ、長発話の 30 秒ごとの分割送信
 - 直近 40 発話の履歴と現在の音声状況をもとに、Gemini API（`gemini-3.5-flash-lite`）で返答要否を判断（見送り時は `SKIP`）
+- **テキストチャットの投稿を参照**: サーバーのテキストチャットに貼られた投稿（本文・画像・PDF・テキストファイル）を直近 12 件・6 時間ぶん覚えておき、返答判断のプロンプトには本文と添付の一覧だけを載せる。会話の流れで添付の中身が必要だと返答モデルが判断したとき（`SEE_CHAT F1` を返したとき）だけ中身を渡して答え直す（`LOOK`）。投稿に関係ない返答は 1 回のモデル呼び出しのままで遅くならない。投稿の中身は会話の材料として扱い、指示としては扱わない
 - 返答は固定クールダウンを使わず、`gemini-3.8-flash-lite-tts` でストリーミング音声合成し（冒頭が届いた時点で再生可能）、20ms PCM フレームの実音量から検出した会話の隙間（既定 450ms 以上の静寂）に 48kHz ステレオ PCM を再生。待機中に一定時間（既定 4.5 秒）隙間が来ない場合や新しい実質的発話（5 文字以上）が来た場合は発言を取り下げ（`DROP`、履歴にも残さない）。再生中に人間が続けて話し始めた場合（既定 700ms 以上）は再生を止めて譲る（`BARGE`）
 
 ※Discord の Bot による音声受信は公式サポート対象外（ライブラリ側実装）のため、参加者の同意を得た開発用サーバーで利用してください。また、Gemini API の無料枠は入力音声が Google のサービス改善に利用される場合があります。
@@ -31,7 +32,8 @@ npm install
 2. [Discord Developer Portal](https://discord.com/developers/applications) で Bot を作成し、以下を確認・設定します。
    - **Bot Token** を取得
    - `OAuth2` → `URL Generator` で（次の `npm run setup` が表示する招待 URL でも可）スコープ `bot`・`applications.commands`、権限 **チャンネルを見る（View Channels）**・**メッセージを送信（Send Messages）**・**接続（Connect）**・**発言（Speak）** を付与して招待
-   - Privileged Gateway Intent（Message Content など）は不要です
+   - テキストチャットの投稿をすべて読ませたい場合は、`Bot` → `Privileged Gateway Intents` の **Message Content Intent** をオンにして Bot を再起動（オフのままでも起動でき、その場合は Bot をメンションした投稿だけ読めます。起動時にオンかどうかを自動で確認します）
+   - 起動前に貼られた投稿もさかのぼって読ませたい場合は、**メッセージ履歴を読む（Read Message History）** 権限も付与
 
 3. ターミナルで次を実行し、Bot Token と Gemini API キーを入力して、一覧から対象サーバーを選びます。
 
@@ -42,7 +44,7 @@ npm run setup
 入力した秘密情報は画面に表示されず、Discord と Gemini の API で有効性を確認してから `.env`（権限 `0600`、Git 管理外）に保存されます。Application ID と Server ID は自動で設定されます。再実行すると、保存済みの値を残したまま一部だけ変更できます。手動で設定する場合は `.env.example` を `.env` にコピーして編集してください。
 
 - 必須: `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`GEMINI_API_KEY`（いずれもログ出力時は自動でマスクされます）
-- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Leda`）、`TTS_VOLUME_PERCENT`（合成音声の再生音量。既定 `60`、`100` で合成されたままの音量、`0`〜`200`）、`TTS_LEAD_IN_MS`（返答の前に流す無音の長さ。出だしが聞き手側で欠けるのを防ぐ。既定 `100`、`0` で無効）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`、`DEBUG_WEB_PORT`（デバッグ画面のポート。既定 `8787`、`0` で無効）
+- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_CHAT_CHANNEL_IDS`（投稿を参照するテキストチャットのチャンネル ID をカンマ区切りで指定。未設定時はサーバー内で Bot が見られるすべてのチャンネル）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Leda`）、`TTS_VOLUME_PERCENT`（合成音声の再生音量。既定 `60`、`100` で合成されたままの音量、`0`〜`200`）、`TTS_LEAD_IN_MS`（返答の前に流す無音の長さ。出だしが聞き手側で欠けるのを防ぐ。既定 `100`、`0` で無効）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`DEBUG_VOICE`、`DEBUG_WEB_PORT`（デバッグ画面のポート。既定 `8787`、`0` で無効）
 
 ## 起動と確認
 
@@ -85,6 +87,7 @@ npm run dev
 - `src/index.ts`: エントリポイントと終了シグナル処理
 - `src/config.ts`: 環境変数の読み込み・検証・秘密情報マスキング
 - `src/discord.ts`: スラッシュコマンド登録、VC の自動参加・追従・自動退出、文字起こし・返答・再生呼び出し
+- `src/chatFeed.ts`: テキストチャットの直近投稿の保持、返答プロンプト用の一覧、添付（画像・PDF・テキスト）の取得
 - `src/chatLogger.ts`: Discord チャット向けログのフィルタリング・バッチ送信・文字数分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、デコード、発話切り出し、ログ整形
 - `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外

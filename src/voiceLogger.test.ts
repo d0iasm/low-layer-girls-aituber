@@ -507,7 +507,7 @@ test("createConversationResponder orders chronologically, highlights new utteran
     },
     generator: {
       async generate(prompt) {
-        prompts.push(prompt);
+        prompts.push(String(prompt));
         return prompts.length === 1 ? null : "なるほど！";
       },
     },
@@ -569,7 +569,7 @@ test("createConversationResponder orders chronologically, highlights new utteran
     },
     generator: {
       generate(prompt) {
-        followUpPrompts.push(prompt);
+        followUpPrompts.push(String(prompt));
         callCount += 1;
         if (callCount <= 2) {
           return new Promise<string>((resolve) => {

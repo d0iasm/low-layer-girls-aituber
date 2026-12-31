@@ -24,6 +24,8 @@ export interface AppConfig {
   discordGuildId: string;
   discordVoiceChannelId: string | undefined;
   discordLogChannelId: string | undefined;
+  /** Text channels whose posts the AI may refer to; empty means every channel of the guild it can see. */
+  discordChatChannelIds: string[];
   autoJoinVoice: boolean;
   geminiApiKey: string;
   geminiModel: string;
@@ -185,6 +187,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     discordGuildId: env.DISCORD_GUILD_ID!.trim(),
     discordVoiceChannelId: voiceChannelId && voiceChannelId.length > 0 ? voiceChannelId : undefined,
     discordLogChannelId: logChannelId && logChannelId.length > 0 ? logChannelId : undefined,
+    discordChatChannelIds: (env.DISCORD_CHAT_CHANNEL_IDS ?? "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
     autoJoinVoice,
     geminiApiKey: env.GEMINI_API_KEY!.trim(),
     geminiModel: model && model.length > 0 ? model : DEFAULT_GEMINI_MODEL,

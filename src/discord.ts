@@ -6,6 +6,7 @@ import {
   type VoiceConnection,
 } from "@discordjs/voice";
 import {
+  ApplicationFlags,
   Client,
   Events,
   GatewayIntentBits,
@@ -18,8 +19,10 @@ import {
   type ChatInputCommandInteraction,
   type Guild,
   type GuildBasedChannel,
+  type Message,
   type VoiceBasedChannel,
 } from "discord.js";
+import { createChatFeed } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
 import {
@@ -45,6 +48,8 @@ const AUTO_JOIN_RETRY_COOLDOWN_MS = 10_000;
 const SHUTDOWN_LEAVE_FLUSH_MS = 150;
 const SHUTDOWN_LOG_FLUSH_MS = 500;
 const MAX_IN_FLIGHT_TRANSCRIPTIONS = 8;
+const CHAT_BACKFILL_MESSAGES = 10;
+const CHAT_BACKFILL_MAX_CHANNELS = 8;
 
 export interface VoiceChannelCandidate {
   id: string;
@@ -189,6 +194,25 @@ async function registerGuildCommands(
   log("BOT", "registered /join and /leave for configured guild");
 }
 
+/**
+ * Whether the application may receive the text and attachments of every post.
+ * Asking the gateway for the Message Content intent without this makes the login fail,
+ * so the intent is requested only when the Developer Portal toggle is already on.
+ */
+export function hasMessageContentAccess(applicationFlags: number): boolean {
+  return (
+    (applicationFlags &
+      (ApplicationFlags.GatewayMessageContent | ApplicationFlags.GatewayMessageContentLimited)) !==
+    0
+  );
+}
+
+async function fetchMessageContentAccess(config: AppConfig): Promise<boolean> {
+  const rest = new REST({ version: "10" }).setToken(config.discordToken);
+  const application = (await rest.get(Routes.currentApplication())) as { flags?: number };
+  return hasMessageContentAccess(application.flags ?? 0);
+}
+
 function readRequiredPromptFile(promptPath: string, label: string): string {
   const content = readFileSync(promptPath, "utf8").trim();
   if (content === "") {
@@ -271,9 +295,109 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
   });
   await registerGuildCommands(config, log);
 
+  let canReadAllPosts = false;
+  try {
+    canReadAllPosts = await fetchMessageContentAccess(config);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log("WARN", `could not check the Message Content intent, reading mentions only: ${message}`);
+  }
+  log(
+    "BOT",
+    canReadAllPosts
+      ? "chat reading: all posts in the text chat"
+      : "chat reading: only posts that mention me (Message Content Intent is off)",
+  );
+
+  const chatFeed = createChatFeed();
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.GuildMessages,
+      ...(canReadAllPosts ? [GatewayIntentBits.MessageContent] : []),
+    ],
   });
+
+  const isChatChannelWatched = (channelId: string): boolean =>
+    config.discordChatChannelIds.length === 0 || config.discordChatChannelIds.includes(channelId);
+
+  const recordChatPost = (message: Message, source: "live" | "backfill"): void => {
+    if (
+      message.guildId !== config.discordGuildId ||
+      message.author.bot ||
+      message.system ||
+      !isChatChannelWatched(message.channelId)
+    ) {
+      return;
+    }
+    const authorName =
+      config.speakerMap.get(message.author.id) ??
+      message.member?.displayName ??
+      message.author.username;
+    const text = message.cleanContent.trim();
+    if (text === "" && message.attachments.size === 0) {
+      // Without the intent Discord hides the body of posts that do not mention the bot.
+      if (source === "live" && !canReadAllPosts) {
+        log("CHAT", `${authorName} posted, but the content is hidden (no mention)`);
+      }
+      return;
+    }
+    const channelName = "name" in message.channel ? (message.channel.name ?? "") : "";
+    const attachments = chatFeed.upsertPost({
+      id: message.id,
+      channelName,
+      authorName,
+      text,
+      timestamp: message.createdAt,
+      attachments: [...message.attachments.values()].map((attachment) => ({
+        name: attachment.name,
+        url: attachment.url,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        width: attachment.width,
+        height: attachment.height,
+      })),
+    });
+    if (source === "live") {
+      const files = attachments.map((entry) => `${entry.ref}=${entry.name}`).join(", ");
+      log(
+        "CHAT",
+        `${authorName} posted text=${text.length}chars attachments=${files === "" ? "none" : files}`,
+      );
+    }
+  };
+
+  const backfillChatPosts = async (guild: Guild): Promise<void> => {
+    let fetchedChannels = 0;
+    let found = 0;
+    for (const channel of guild.channels.cache.values()) {
+      if (fetchedChannels >= CHAT_BACKFILL_MAX_CHANNELS) {
+        break;
+      }
+      if (!channel.isTextBased() || channel.isThread() || !isChatChannelWatched(channel.id)) {
+        continue;
+      }
+      const permissions = guild.members.me?.permissionsIn(channel);
+      if (
+        !permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])
+      ) {
+        continue;
+      }
+      fetchedChannels += 1;
+      try {
+        const messages = await channel.messages.fetch({ limit: CHAT_BACKFILL_MESSAGES });
+        for (const message of messages.values()) {
+          recordChatPost(message, "backfill");
+          found += 1;
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log("WARN", `failed to read earlier posts of channel="${channel.name}": ${message}`);
+      }
+    }
+    log("CHAT", `checked ${found} earlier post(s) in ${fetchedChannels} channel(s)`);
+  };
 
   let activeSession: ActiveVoiceSession | null = null;
   let pendingConnection: VoiceConnection | null = null;
@@ -424,6 +548,13 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       isSpeakerBusy: () => speaker.isBusy(),
       getFloorSilenceMs: () => floorDetector.getSilenceMs(),
       quietGapMs: config.voiceQuietGapMs,
+      chatContext: chatFeed,
+      onChatLook: (refs, loadMs) => {
+        log(
+          "LOOK",
+          `opened ${refs.length === 0 ? "newest attachments" : refs.join(" ")} load=${(loadMs / 1000).toFixed(2)}s`,
+        );
+      },
       onReply: (reply, generationMs) => {
         replyMs = generationMs;
         speaker.speak(reply);
@@ -684,7 +815,22 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
 
     if (guild) {
       void tryAutoJoin(guild, "auto-startup");
+      void backfillChatPosts(guild);
     }
+  });
+
+  client.on(Events.MessageCreate, (message) => {
+    recordChatPost(message, "live");
+  });
+
+  client.on(Events.MessageUpdate, (_oldMessage, newMessage) => {
+    if (!newMessage.partial) {
+      recordChatPost(newMessage, "backfill");
+    }
+  });
+
+  client.on(Events.MessageDelete, (message) => {
+    chatFeed.removePost(message.id);
   });
 
   client.on(Events.Error, (error) => {
