@@ -10,7 +10,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/discord.ts`: `/join`・`/leave` 登録、単一 VC セッション管理、起動時・入室時の自動参加と自動退出、文字起こし・返答・再生実行
 - `src/chatLogger.ts`: Discord チャット向け起動ログ（`BOT` のみ）のフィルタリング、1.2 秒バッチ送信、2000 文字分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、`prism-media`（`opusscript`）によるデコード、発話切り出し（無音スキップ・30 秒分割）、ログ整形
-- `src/voiceReceiver.ts`: 音声を含まないパディングのみの RTP パケットの除外（`@discordjs/voice` の復号失敗対策）
+- `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外（`@discordjs/voice` の復号失敗対策）
 - `src/transcriber.ts`: 48kHz→16kHz PCM ダウンサンプリング、WAV 化、Gemini Interactions API 呼び出し
 - `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、Gemini Interactions API による返答生成（`NO_REPLY` 対応）
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定

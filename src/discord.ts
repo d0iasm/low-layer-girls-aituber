@@ -36,7 +36,7 @@ import {
 } from "./speaker.js";
 import { createGeminiTranscriber } from "./transcriber.js";
 import { createVoiceFloorDetector } from "./voiceFloor.js";
-import { ignorePaddingOnlyPackets } from "./voiceReceiver.js";
+import { ignoreUnreadablePackets } from "./voiceReceiver.js";
 import { attachVoiceLogger, formatLogLine, type VoiceLoggerHandle } from "./voiceLogger.js";
 
 const VOICE_READY_TIMEOUT_MS = 15_000;
@@ -165,6 +165,10 @@ function isDiscordPermissionError(error: unknown): boolean {
 function shouldPrintVoiceDebug(message: string, debugVoice: boolean): boolean {
   if (debugVoice) {
     return true;
+  }
+  // Packets sent under the previous keys are expected to fail while members' keys change over.
+  if (message.includes("pending transition")) {
+    return false;
   }
   return (
     message.includes("Failed to decrypt") ||
@@ -433,7 +437,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
     notifySpeakerIdle = () => responder.notifySpeakerIdle();
     recordSpokenReply = (text) => responder.recordSpokenReply(text);
 
-    ignorePaddingOnlyPackets(connection.receiver);
+    ignoreUnreadablePackets(connection.receiver);
     const logger = attachVoiceLogger(connection.receiver, {
       silenceTimeoutMs: config.silenceTimeoutMs,
       writeLine: (line) => {

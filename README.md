@@ -86,7 +86,7 @@ npm run dev
 - `src/discord.ts`: スラッシュコマンド登録、VC の自動参加・追従・自動退出、文字起こし・返答・再生呼び出し
 - `src/chatLogger.ts`: Discord チャット向けログのフィルタリング・バッチ送信・文字数分割
 - `src/voiceLogger.ts`: ユーザー別 Opus 受信、デコード、発話切り出し、ログ整形
-- `src/voiceReceiver.ts`: 音声を含まないパディングのみの RTP パケットの除外
+- `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外
 - `src/transcriber.ts`: 16kHz WAV 変換と Gemini Interactions API による文字起こし
 - `src/responder.ts`: 直近履歴の時系列管理、デバウンス＋最大待ち時間制御、Gemini Interactions API による返答生成
 - `src/voiceFloor.ts`: 20ms PCM 音量からのリアルタイム発話・隙間検出、バージイン判定
