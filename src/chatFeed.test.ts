@@ -136,6 +136,7 @@ test("responder opens attachments only when the model asks, and never speaks the
   const inputs: ReplyInput[] = [];
   const replies: string[] = [];
   const looks: string[][] = [];
+  const fillers: string[][] = [];
   let skips = 0;
   let script: Array<string | null> = [];
   const makeResponder = (withChat: boolean) =>
@@ -151,6 +152,7 @@ test("responder opens attachments only when the model asks, and never speaks the
         ? {
             chatContext: {
               formatIndex: () => "[12:00:00Z] hikalium: 候補 ［添付: F1 a.png（画像, 2KB）］",
+              resolveRefs: (refs: readonly string[]) => refs.filter((ref) => ref === "F1"),
               loadAttachments: async (refs: readonly string[]) => {
                 looks.push([...refs]);
                 return [{ type: "image", data: "QUJD", mime_type: "image/png" }] as ChatContentPart[];
@@ -158,6 +160,7 @@ test("responder opens attachments only when the model asks, and never speaks the
             },
           }
         : {}),
+      onChatLookStart: (refs) => fillers.push([...refs]),
       onReply: (reply) => replies.push(reply),
       onSkip: () => {
         skips += 1;
@@ -185,11 +188,20 @@ test("responder opens attachments only when the model asks, and never speaks the
   script = ["SEE_CHAT F1", "1 枚目が好き"];
   await say(responder, "ノア、貼った画像どれがいい？");
   assert.deepEqual(looks, [["F1"]]);
+  assert.deepEqual(fillers, [["F1"]]);
   assert.equal(inputs.length, 3);
   const second = inputs[2] as ChatContentPart[];
   assert.ok(Array.isArray(second));
   assert.ok(second.some((part) => part.type === "image"));
   assert.deepEqual(replies, ["いいね", "1 枚目が好き"]);
+
+  // Asking for an attachment that does not exist still gets an answer, without the filler or a download.
+  script = ["SEE_CHAT F7", "まだ見えてないよ"];
+  await say(responder, "ノア、もう一個貼ったやつも見てくれる？");
+  assert.deepEqual(looks, [["F1"]]);
+  assert.equal(fillers.length, 1);
+  assert.equal(replies.at(-1), "まだ見えてないよ");
+  replies.pop();
 
   // A second look request in a row is dropped instead of spoken.
   script = ["SEE_CHAT F1", "SEE_CHAT F1"];
@@ -207,6 +219,20 @@ test("responder opens attachments only when the model asks, and never speaks the
   plain.stop();
 
   assert.doesNotMatch(formatConversationPrompt([], [], new Date(), null), /チャット投稿/);
+  assert.match(formatConversationPrompt([], [], new Date(), null, 450, null), /見える投稿はまだない/);
+
+  const hiddenFeed = createChatFeed();
+  hiddenFeed.upsertPost({
+    id: "h1",
+    channelName: "一般",
+    authorName: "hikalium",
+    text: "",
+    timestamp: new Date(),
+    attachments: [],
+    hidden: true,
+  });
+  assert.match(hiddenFeed.formatIndex()!, /hikalium:（中身が見えない投稿/);
+  assert.deepEqual(hiddenFeed.resolveRefs(["F1"]), []);
 });
 
 test("message content access and chat channel config", () => {

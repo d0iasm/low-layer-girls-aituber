@@ -60,6 +60,8 @@ export interface ChatPostInput {
   text: string;
   timestamp: Date;
   attachments: readonly ChatAttachmentInput[];
+  /** True when Discord withheld the body (no Message Content intent and no mention of the bot). */
+  hidden?: boolean;
 }
 
 export interface ChatAttachment extends ChatAttachmentInput {
@@ -95,6 +97,8 @@ export interface ChatFeed {
   removePost(id: string): void;
   /** One line per recent post for the reply prompt, or null when there is nothing to show. */
   formatIndex(): string | null;
+  /** The refs among the requested ones that exist. No refs means the newest post's attachments. */
+  resolveRefs(refs: readonly string[]): string[];
   /** Content blocks holding what the requested attachments contain. No refs means the newest post's attachments. */
   loadAttachments(refs: readonly string[], signal?: AbortSignal): Promise<ChatContentPart[]>;
 }
@@ -298,6 +302,9 @@ export function createChatFeed(options: ChatFeedOptions = {}): ChatFeed {
       return posts
         .map((post) => {
           const time = post.timestamp.toISOString().slice(11, 19);
+          if (post.hidden) {
+            return `[${time}Z] ${post.authorName}:（中身が見えない投稿。あなたへのメンションを付けて貼り直してもらうと見える）`;
+          }
           const text = post.text.trim() === "" ? "" : ` ${oneLine(post.text, MAX_INLINE_TEXT_CHARS)}`;
           const files =
             post.attachments.length === 0
@@ -306,6 +313,15 @@ export function createChatFeed(options: ChatFeedOptions = {}): ChatFeed {
           return `[${time}Z] ${post.authorName}:${text}${files}`;
         })
         .join("\n");
+    },
+
+    resolveRefs(refs: readonly string[]): string[] {
+      prune();
+      if (refs.length === 0) {
+        const newest = [...posts].reverse().find((post) => post.attachments.length > 0);
+        return (newest?.attachments ?? []).slice(0, MAX_ATTACHMENTS_PER_LOOK).map((entry) => entry.ref);
+      }
+      return [...new Set(refs)].filter((ref) => findAttachment(ref) !== null);
     },
 
     async loadAttachments(

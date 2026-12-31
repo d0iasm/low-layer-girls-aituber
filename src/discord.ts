@@ -50,6 +50,8 @@ const SHUTDOWN_LOG_FLUSH_MS = 500;
 const MAX_IN_FLIGHT_TRANSCRIPTIONS = 8;
 const CHAT_BACKFILL_MESSAGES = 10;
 const CHAT_BACKFILL_MAX_CHANNELS = 8;
+/** Spoken while attachments are being opened, so the pause does not look like being ignored. */
+const CHAT_LOOK_FILLER = "うーん、ちょっと見るね。";
 
 export interface VoiceChannelCandidate {
   id: string;
@@ -336,14 +338,26 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       message.member?.displayName ??
       message.author.username;
     const text = message.cleanContent.trim();
+    const channelName = "name" in message.channel ? (message.channel.name ?? "") : "";
     if (text === "" && message.attachments.size === 0) {
       // Without the intent Discord hides the body of posts that do not mention the bot.
-      if (source === "live" && !canReadAllPosts) {
-        log("CHAT", `${authorName} posted, but the content is hidden (no mention)`);
+      // The post is still listed, so the AI can say that it cannot see it instead of staying silent.
+      if (!canReadAllPosts) {
+        chatFeed.upsertPost({
+          id: message.id,
+          channelName,
+          authorName,
+          text: "",
+          timestamp: message.createdAt,
+          attachments: [],
+          hidden: true,
+        });
+        if (source === "live") {
+          log("CHAT", `${authorName} posted, but the content is hidden (no mention)`);
+        }
       }
       return;
     }
-    const channelName = "name" in message.channel ? (message.channel.name ?? "") : "";
     const attachments = chatFeed.upsertPost({
       id: message.id,
       channelName,
@@ -549,10 +563,13 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       getFloorSilenceMs: () => floorDetector.getSilenceMs(),
       quietGapMs: config.voiceQuietGapMs,
       chatContext: chatFeed,
+      onChatLookStart: () => {
+        speaker.speak(CHAT_LOOK_FILLER);
+      },
       onChatLook: (refs, loadMs) => {
         log(
           "LOOK",
-          `opened ${refs.length === 0 ? "newest attachments" : refs.join(" ")} load=${(loadMs / 1000).toFixed(2)}s`,
+          `opened ${refs.length === 0 ? "nothing (no such attachment)" : refs.join(" ")} load=${(loadMs / 1000).toFixed(2)}s`,
         );
       },
       onReply: (reply, generationMs) => {
