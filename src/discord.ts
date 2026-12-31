@@ -1107,6 +1107,9 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       onSkip: () => {
         log("SKIP", "(no reply)");
       },
+      onRepeat: (reply) => {
+        log("SKIP", `(same as what was just said) ${reply}`);
+      },
       onError: (error) => {
         const message = error instanceof Error ? error.message : String(error);
         log("ERROR", `reply generation failed: ${message}`);
