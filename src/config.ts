@@ -4,6 +4,7 @@ import {
   DEFAULT_REPLY_MAX_WAIT_MS,
   DEFAULT_REPLY_PROMPT_PATH,
 } from "./responder.js";
+import { DEFAULT_DEBUG_WEB_PORT } from "./debugServer.js";
 import { DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_VOICE } from "./speaker.js";
 import { DEFAULT_GEMINI_LANGUAGE_CODES, DEFAULT_GEMINI_MODEL } from "./transcriber.js";
 import {
@@ -35,6 +36,8 @@ export interface AppConfig {
   speakerMap: Map<string, string>;
   silenceTimeoutMs: number;
   debugVoice: boolean;
+  /** Port of the loopback-only debug web view; 0 disables it. */
+  debugWebPort: number;
 }
 
 const DEFAULT_SILENCE_TIMEOUT_MS = 500;
@@ -231,5 +234,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       MAX_SILENCE_TIMEOUT_MS,
     ),
     debugVoice: env.DEBUG_VOICE === "true" || env.DEBUG_VOICE === "1",
+    debugWebPort: parseBoundedInt(
+      "DEBUG_WEB_PORT",
+      env.DEBUG_WEB_PORT,
+      DEFAULT_DEBUG_WEB_PORT,
+      0,
+      65_535,
+    ),
   };
 }

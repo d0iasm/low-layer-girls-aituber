@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ノア デバッグ</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --panel: #ffffff; --line: #dfe3e8; --text: #1c2128; --muted: #6b7482;
+    --accent: #2f6fd6; --row-hover: #eef2f7;
+    --c-text: #1f7a4d; --c-reply: #7a3fc4; --c-speak: #1d6fb8; --c-warn: #a36200;
+    --c-error: #c62f2f; --c-voice: #0f7f86; --c-dim: #8a929e; --c-bot: #4a5360;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --panel: #1b1f26; --line: #2c323c; --text: #e3e7ed; --muted: #8b95a3;
+      --accent: #6ea4f5; --row-hover: #222832;
+      --c-text: #5fd39a; --c-reply: #c39bf5; --c-speak: #6fb8f2; --c-warn: #e8b04b;
+      --c-error: #ff7b7b; --c-voice: #55cdd4; --c-dim: #6f7885; --c-bot: #aab3c0;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+    font: 14px/1.5 system-ui, "Noto Sans JP", sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px; padding: 8px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  nav { display: flex; gap: 4px; }
+  nav button {
+    border: 0; background: none; color: var(--muted); font: inherit; padding: 4px 10px;
+    border-radius: 6px; cursor: pointer;
+  }
+  nav button[aria-selected="true"] { background: var(--row-hover); color: var(--text); font-weight: 600; }
+  #status { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  #status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c-dim); }
+  #status[data-state="open"]::before { background: var(--c-text); }
+  #status[data-state="closed"]::before { background: var(--c-error); }
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .toolbar input[type="search"] {
+    flex: 0 1 240px; min-width: 120px; padding: 4px 8px; font: inherit; color: inherit;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  }
+  #tags { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; }
+  .chip, .toolbar button {
+    font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; padding: 2px 8px;
+    border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--text); cursor: pointer;
+  }
+  .chip[aria-pressed="false"] { opacity: 0.4; text-decoration: line-through; }
+  .toolbar button { font-family: inherit; border-radius: 6px; padding: 3px 10px; }
+  #count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  main { flex: 1; min-height: 0; position: relative; }
+  #log {
+    height: 100%; overflow-y: auto; padding: 4px 0;
+    font: 13px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK JP", monospace;
+  }
+  .row { display: flex; gap: 10px; padding: 0 16px; }
+  .row:hover { background: var(--row-hover); }
+  .row[hidden] { display: none; }
+  .time { color: var(--muted); flex: none; }
+  .tag { flex: none; width: 6ch; font-weight: 600; color: var(--c-bot); }
+  .msg { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  .t-TEXT .tag, .t-TEXT .msg { color: var(--c-text); }
+  .t-REPLY .tag, .t-REPLY .msg { color: var(--c-reply); }
+  .t-SPEAK .tag { color: var(--c-speak); }
+  .t-VOICE .tag { color: var(--c-voice); }
+  .t-WARN .tag, .t-WARN .msg, .t-DROP .tag, .t-BARGE .tag { color: var(--c-warn); }
+  .t-ERROR .tag, .t-ERROR .msg, .stderr.t- .msg { color: var(--c-error); }
+  .t-START, .t-END, .t-SKIP, .t-DEBUG { color: var(--c-dim); }
+  .t-START .tag, .t-END .tag, .t-SKIP .tag, .t-DEBUG .tag { color: var(--c-dim); font-weight: 400; }
+  #empty { padding: 24px 16px; color: var(--muted); }
+  #follow {
+    position: absolute; right: 24px; bottom: 16px; padding: 6px 12px; border: 0; border-radius: 999px;
+    background: var(--accent); color: #fff; font: inherit; font-size: 13px; cursor: pointer;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  }
+  #follow[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ノア デバッグ</h1>
+  <!-- 機能を足すときは、ここにタブを、main に対応するパネルを追加する -->
+  <nav role="tablist"><button role="tab" aria-selected="true">ログ</button></nav>
+  <span id="status" data-state="connecting">接続中…</span>
+</header>
+<div class="toolbar">
+  <input id="filter" type="search" placeholder="絞り込み（文字列）" aria-label="ログを文字列で絞り込む">
+  <div id="tags" aria-label="タグで絞り込む"></div>
+  <span id="count"></span>
+  <button id="clear" type="button">表示をクリア</button>
+</div>
+<main>
+  <div id="log" role="log" aria-live="off"><div id="empty">ログを待っています…</div></div>
+  <button id="follow" type="button" hidden>↓ 最新へ</button>
+</main>
+<script>
+"use strict";
+const MAX_ROWS = 5000;
+const HIDDEN_TAGS_KEY = "noa-debug-hidden-tags";
+const logEl = document.getElementById("log");
+const emptyEl = document.getElementById("empty");
+const tagsEl = document.getElementById("tags");
+const filterEl = document.getElementById("filter");
+const statusEl = document.getElementById("status");
+const countEl = document.getElementById("count");
+const followEl = document.getElementById("follow");
+
+const rows = []; // { el, tag, haystack }
+const chips = new Map();
+let hiddenTags = new Set();
+try { hiddenTags = new Set(JSON.parse(localStorage.getItem(HIDDEN_TAGS_KEY) || "[]")); } catch {}
+let needle = "";
+let following = true;
+let lastId = 0;
+let epoch = "";
+
+const timeFormat = new Intl.DateTimeFormat("ja-JP", {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, hour12: false,
+});
+
+function tagLabel(tag) { return tag || "(他)"; }
+function isVisible(row) {
+  return !hiddenTags.has(row.tag) && (needle === "" || row.haystack.includes(needle));
+}
+function updateCount() {
+  const shown = rows.reduce((n, row) => n + (row.el.hidden ? 0 : 1), 0);
+  countEl.textContent = shown === rows.length ? `${rows.length} 行` : `${shown} / ${rows.length} 行`;
+}
+function applyFilters() {
+  for (const row of rows) row.el.hidden = !isVisible(row);
+  updateCount();
+  if (following) scrollToEnd();
+}
+function scrollToEnd() { logEl.scrollTop = logEl.scrollHeight; }
+
+function ensureChip(tag) {
+  if (chips.has(tag)) return;
+  const chip = document.createElement("button");
+  chip.type = "button";
+  chip.className = "chip";
+  chip.textContent = tagLabel(tag);
+  chip.setAttribute("aria-pressed", String(!hiddenTags.has(tag)));
+  chip.addEventListener("click", () => {
+    if (hiddenTags.has(tag)) hiddenTags.delete(tag); else hiddenTags.add(tag);
+    chip.setAttribute("aria-pressed", String(!hiddenTags.has(tag)));
+    try { localStorage.setItem(HIDDEN_TAGS_KEY, JSON.stringify([...hiddenTags])); } catch {}
+    applyFilters();
+  });
+  chips.set(tag, chip);
+  tagsEl.append(chip);
+}
+
+function addEntry(entry) {
+  if (entry.id <= lastId) return;
+  lastId = entry.id;
+  emptyEl.hidden = true;
+  ensureChip(entry.tag);
+
+  const el = document.createElement("div");
+  el.className = `row ${entry.stream} t-${/^[A-Z]*$/.test(entry.tag) ? entry.tag : ""}`;
+  const time = document.createElement("span");
+  time.className = "time";
+  const date = new Date(entry.time);
+  time.textContent = timeFormat.format(date);
+  time.title = entry.time;
+  const tag = document.createElement("span");
+  tag.className = "tag";
+  tag.textContent = entry.tag;
+  const msg = document.createElement("span");
+  msg.className = "msg";
+  msg.textContent = entry.message;
+  el.append(time, tag, msg);
+
+  const row = { el, tag: entry.tag, haystack: `${entry.tag} ${entry.message}`.toLowerCase() };
+  el.hidden = !isVisible(row);
+  rows.push(row);
+  logEl.append(el);
+  if (rows.length > MAX_ROWS) rows.shift().el.remove();
+}
+
+let pending = [];
+let flushScheduled = false;
+function flushPending() {
+  flushScheduled = false;
+  const batch = pending;
+  pending = [];
+  for (const entry of batch) addEntry(entry);
+  updateCount();
+  if (following) scrollToEnd();
+}
+function enqueue(entry) {
+  pending.push(entry);
+  if (!flushScheduled) {
+    flushScheduled = true;
+    // Background tabs throttle rAF heavily; a timer keeps the log current either way.
+    setTimeout(flushPending, 50);
+  }
+}
+
+logEl.addEventListener("scroll", () => {
+  following = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+  followEl.hidden = following;
+});
+followEl.addEventListener("click", () => { following = true; followEl.hidden = true; scrollToEnd(); });
+filterEl.addEventListener("input", () => { needle = filterEl.value.trim().toLowerCase(); applyFilters(); });
+document.getElementById("clear").addEventListener("click", () => {
+  for (const row of rows) row.el.remove();
+  rows.length = 0;
+  emptyEl.hidden = false;
+  updateCount();
+});
+
+function setStatus(state, text) { statusEl.dataset.state = state; statusEl.textContent = text; }
+
+function connect() {
+  const source = new EventSource(`api/logs/stream?after=${lastId}&epoch=${encodeURIComponent(epoch)}`);
+  source.onopen = () => setStatus("open", "接続中（ライブ）");
+  source.addEventListener("hello", (event) => {
+    const hello = JSON.parse(event.data);
+    if (hello.epoch !== epoch) {
+      // The bot restarted and its ids started over: keep what is shown and accept the new ids.
+      flushPending();
+      epoch = hello.epoch;
+      lastId = 0;
+    }
+  });
+  source.onmessage = (event) => enqueue(JSON.parse(event.data));
+  source.onerror = () => {
+    setStatus("closed", "切断（再接続を試行中）");
+    // Reconnect by hand so that `after` always reflects what this page has already shown.
+    source.close();
+    setTimeout(connect, 2000);
+  };
+}
+updateCount();
+connect();
+</script>
+</body>
+</html>
