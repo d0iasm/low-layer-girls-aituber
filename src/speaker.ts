@@ -60,6 +60,8 @@ export interface SpeechInteractionParams {
 
 export interface SpeechStreamEvent {
   event_type?: string | undefined;
+  /** On the closing event of a stream: the finished interaction, with its token usage. */
+  interaction?: { usage?: unknown } | undefined;
   delta?: unknown;
   error?: { message?: string | undefined } | undefined;
 }
@@ -83,6 +85,25 @@ export interface GeminiSpeechSynthesizerOptions {
   /** Linear gain applied to the synthesized audio; 1 (the default) leaves it unchanged. */
   volume?: number;
   createInteraction?: CreateSpeechInteraction;
+  /**
+   * Watches each synthesis for the debug view: called with what is sent, and returns what to
+   * call as the audio arrives. It runs on the playback path, so it must be cheap.
+   */
+  recordCall?: (call: { text: string; model: string; voice: string }) => SpeechCallObserver;
+}
+
+export interface SpeechCallObserver {
+  firstAudio(): void;
+  finish(usage?: unknown): void;
+  fail(message: string): void;
+}
+
+function quietly(step: () => void): void {
+  try {
+    step();
+  } catch {
+    // The debug view must never break a reply.
+  }
 }
 
 export interface SpeechSynthesizer {
@@ -243,51 +264,78 @@ export function createGeminiSpeechSynthesizer(
         return;
       }
 
-      const timeoutSignal = AbortSignal.timeout(TTS_TIMEOUT_MS);
-      const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const events = await createInteraction(
-        {
-          model: options.model,
-          store: false,
-          stream: true,
-          input: [
-            {
-              type: "user_input",
-              // Only the synthesis gets the rewritten readings; logs and captions keep `text`.
-              content: [{ type: "text", text: toSpokenText(trimmed) }],
+      // Only the synthesis gets the rewritten readings; logs and captions keep `text`.
+      const spoken = toSpokenText(trimmed);
+      let call: SpeechCallObserver | undefined;
+      quietly(() => {
+        call = options.recordCall?.({ text: spoken, model: options.model, voice: options.voice });
+      });
+      let usage: unknown;
+      let settled = false;
+      try {
+        const timeoutSignal = AbortSignal.timeout(TTS_TIMEOUT_MS);
+        const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+        const events = await createInteraction(
+          {
+            model: options.model,
+            store: false,
+            stream: true,
+            input: [
+              {
+                type: "user_input",
+                content: [{ type: "text", text: spoken }],
+              },
+            ],
+            response_format: {
+              type: "audio",
+              // The API streams little-endian samples for this type.
+              mime_type: "audio/l16",
             },
-          ],
-          response_format: {
-            type: "audio",
-            // The API streams little-endian samples for this type.
-            mime_type: "audio/l16",
+            generation_config: {
+              speech_config: [{ voice: options.voice }],
+            },
           },
-          generation_config: {
-            speech_config: [{ voice: options.voice }],
-          },
-        },
-        { signal: requestSignal },
-      );
+          { signal: requestSignal },
+        );
 
-      let resampler: Pcm16Resampler | null = null;
-      for await (const event of events) {
-        if (event.event_type === "error") {
-          throw new Error(`TTS stream failed: ${event.error?.message ?? "unknown error"}`);
+        let resampler: Pcm16Resampler | null = null;
+        for await (const event of events) {
+          if (event.interaction?.usage !== undefined) {
+            usage = event.interaction.usage;
+          }
+          if (event.event_type === "error") {
+            throw new Error(`TTS stream failed: ${event.error?.message ?? "unknown error"}`);
+          }
+          if (!isAudioDelta(event.delta) || !event.delta.data) {
+            continue;
+          }
+          if (!resampler) {
+            quietly(() => call?.firstAudio());
+          }
+          resampler ??= createPcm16To48kStereoResampler({
+            sampleRate: event.delta.sample_rate ?? DEFAULT_TTS_SAMPLE_RATE,
+            channels: event.delta.channels ?? 1,
+          });
+          yield scalePcm16(resampler.push(Buffer.from(event.delta.data, "base64")), volume);
         }
-        if (!isAudioDelta(event.delta) || !event.delta.data) {
-          continue;
+        requestSignal.throwIfAborted();
+        if (!resampler) {
+          throw new Error("TTS response did not include audio data.");
         }
-        resampler ??= createPcm16To48kStereoResampler({
-          sampleRate: event.delta.sample_rate ?? DEFAULT_TTS_SAMPLE_RATE,
-          channels: event.delta.channels ?? 1,
-        });
-        yield scalePcm16(resampler.push(Buffer.from(event.delta.data, "base64")), volume);
+        settled = true;
+        quietly(() => call?.finish(usage));
+        yield scalePcm16(resampler.flush(), volume);
+      } catch (error: unknown) {
+        settled = true;
+        const message = error instanceof Error ? error.message : String(error);
+        quietly(() => call?.fail(message));
+        throw error;
+      } finally {
+        // The reply was cut off or withdrawn before its audio had all arrived.
+        if (!settled) {
+          quietly(() => call?.fail("途中で止めた（割り込み・取り下げ）"));
+        }
       }
-      requestSignal.throwIfAborted();
-      if (!resampler) {
-        throw new Error("TTS response did not include audio data.");
-      }
-      yield scalePcm16(resampler.flush(), volume);
     },
   };
 }

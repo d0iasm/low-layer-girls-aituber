@@ -3,9 +3,16 @@ import { dirname, resolve } from "node:path";
 import { loadConfig, redactConfigValues, type AppConfig } from "./config.js";
 import { createAsmStream, type AsmStream } from "./asmStream.js";
 import { AVATAR_PLACEHOLDER_FILE, AVATAR_STATE_FILE, createAvatarFeed } from "./avatarFeed.js";
+import { createContextView, type ContextView } from "./contextView.js";
 import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
 import { startDebugServer, type DebugServerHandle } from "./debugServer.js";
 import { startBot } from "./discord.js";
+import {
+  RESTART_STATE_FILE,
+  createGitHistory,
+  formatRestartEvent,
+  startRestartLog,
+} from "./restartLog.js";
 import { formatLogLine } from "./voiceLogger.js";
 import { createBrowserMonitor } from "./webResearch.js";
 
@@ -17,6 +24,7 @@ installConsoleCapture(debugLogStore);
 const avatarFeed = createAvatarFeed();
 let asmStream: AsmStream | undefined;
 const browserMonitor = createBrowserMonitor();
+let contextView: ContextView | undefined;
 
 async function startDebugView(config: AppConfig): Promise<DebugServerHandle | undefined> {
   if (config.debugWebPort === 0) {
@@ -28,6 +36,7 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
       store: debugLogStore,
       port: config.debugWebPort,
       ...(config.browserExecutablePath === null ? {} : { browser: browserMonitor }),
+      ...(contextView ? { context: contextView } : {}),
       avatar: {
         feed: avatarFeed,
         ...(asmStream ? { asm: asmStream } : {}),
@@ -50,13 +59,31 @@ async function main(): Promise<void> {
   loadedConfig = config;
   // Without the debug view there is no avatar, and so no stage effect to tell the AI about.
   if (config.debugWebPort !== 0) {
+    // Only the debug view reads it, so without the view nothing is recorded.
+    contextView = createContextView({ redact: (text) => redactConfigValues(text, config) });
     asmStream = createAsmStream({
       feed: avatarFeed,
       statePath: resolve(dirname(resolve(config.avatarVrmPath)), AVATAR_STATE_FILE),
     });
   }
   const debugServer = await startDebugView(config);
-  const bot = await startBot(config, { avatarFeed, browserMonitor, ...(asmStream ? { asmStream } : {}) });
+  const restartLog = await startRestartLog({
+    statePath: resolve(RESTART_STATE_FILE),
+    git: createGitHistory(process.cwd()),
+    onError: (error) => {
+      const message = redactConfigValues(String(error), config);
+      console.log(formatLogLine("WARN", `restart time could not be saved: ${message}`));
+    },
+  });
+  const restartText = formatRestartEvent(restartLog.event);
+  console.log(formatLogLine("EVENT", redactConfigValues(restartText, config)));
+  const bot = await startBot(config, {
+    avatarFeed,
+    browserMonitor,
+    ...(asmStream ? { asmStream } : {}),
+    restartEvent: { at: restartLog.event.at, text: restartText },
+    ...(contextView ? { contextView } : {}),
+  });
 
   let exiting = false;
   const handleSignal = (signal: NodeJS.Signals): void => {
@@ -64,6 +91,7 @@ async function main(): Promise<void> {
       return;
     }
     exiting = true;
+    restartLog.stop();
     console.log(formatLogLine("BOT", `received ${signal}, shutting down`));
     void bot
       .shutdown()

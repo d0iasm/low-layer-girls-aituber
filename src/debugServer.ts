@@ -1,12 +1,14 @@
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AsmStream } from "./asmStream.js";
+import { isCodeLanguage } from "./codePrograms.js";
 import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
+import type { ContextView } from "./contextView.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
 import type { BrowserMonitor } from "./webResearch.js";
 
@@ -15,12 +17,13 @@ export const DEFAULT_DEBUG_WEB_PORT = 8787;
 export const DEBUG_WEB_HOST = "127.0.0.1";
 
 const DEFAULT_PAGE_PATH = fileURLToPath(new URL("../web/debug/index.html", import.meta.url));
+const WEB_DEBUG_DIR = fileURLToPath(new URL("../web/debug/", import.meta.url));
 const DEFAULT_AVATAR_SCRIPT_PATH = fileURLToPath(
   new URL("../web/debug/avatar.js", import.meta.url),
 );
 // The 2D avatar: its script and the parts cut from the illustration. A fixed table, like the
 // vendor files: no part of a request path is ever used to build a file path.
-const AVATAR_2D_PARTS = ["body", "arms", "head", "blink", "happy", "nomouth"];
+const AVATAR_2D_PARTS = ["legs", "body", "arms", "armsup", "face", "hair", "blink", "happy", "nomouth"];
 const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type: string]> = [
   ["/avatar2d.js", "avatar2d.js", "text/javascript; charset=utf-8"],
   ["/speechBubble.js", "speechBubble.js", "text/javascript; charset=utf-8"],
@@ -31,6 +34,14 @@ const AVATAR_2D_FILES: ReadonlyArray<readonly [route: string, file: string, type
     (name) => [`/avatar2d/${name}.png`, `avatar2d/${name}.png`, "image/png"] as const,
   ),
 ];
+const DEFAULT_CONTEXT_PAGE_PATH = fileURLToPath(new URL("../web/debug/context.html", import.meta.url));
+const DEFAULT_CONTEXT_SCRIPT_PATH = fileURLToPath(
+  new URL("../web/debug/contextView.js", import.meta.url),
+);
+const PAGE_CSP =
+  // blob: is for the textures embedded in the VRM, which the loader reads through blob URLs.
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; " +
+  "connect-src 'self' blob:; img-src 'self' blob: data:";
 const ALLOWED_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const SSE_KEEPALIVE_MS = 20_000;
 
@@ -51,6 +62,10 @@ export interface DebugServerOptions {
   avatar?: DebugAvatarOptions;
   /** Adds the browser panel's routes: what the AI's browser is doing and its last screenshot. */
   browser?: BrowserMonitor;
+  /** Adds the context tab's routes: what the models were given for the newest reply. */
+  context?: ContextView;
+  contextPagePath?: string;
+  contextScriptPath?: string;
 }
 
 const require = createRequire(import.meta.url);
@@ -203,6 +218,23 @@ function sendText(response: ServerResponse, status: number, body: string): void 
 export function startDebugServer(options: DebugServerOptions): Promise<DebugServerHandle> {
   const { store } = options;
   const pagePath = options.pagePath ?? DEFAULT_PAGE_PATH;
+  // Changes with every restart and with every edit of the page's files (they are read on request).
+  const startedAt = Date.now();
+  const pageVersion = async (): Promise<string> => {
+    let newest = 0;
+    try {
+      const names = await readdir(WEB_DEBUG_DIR);
+      const times = await Promise.all(
+        [pagePath, ...names.map((name) => join(WEB_DEBUG_DIR, name))].map((path) =>
+          stat(path).then((entry) => entry.mtimeMs, () => 0),
+        ),
+      );
+      newest = Math.max(0, ...times);
+    } catch {
+      // The start time alone.
+    }
+    return `${startedAt}-${Math.round(newest)}`;
+  };
   const streamClosers = new Set<() => void>();
 
   // New debug features are added by registering more routes here (and a panel in the page).
@@ -215,10 +247,7 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
         response.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
-          // blob: is for the textures embedded in the VRM, which the loader reads through blob URLs.
-          "content-security-policy":
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; " +
-            "connect-src 'self' blob:; img-src 'self' blob: data:",
+          "content-security-policy": PAGE_CSP,
           "x-content-type-options": "nosniff",
         });
         response.end(page);
@@ -285,6 +314,51 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
     });
     response.end(shot.bytes);
   });
+  const context = options.context;
+  if (context) {
+    // The context tab on a page of its own, for a separate browser tab or window.
+    routes.set("/context", async ({ response }) => {
+      const page = await readFile(options.contextPagePath ?? DEFAULT_CONTEXT_PAGE_PATH);
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "content-security-policy": PAGE_CSP,
+        "x-content-type-options": "nosniff",
+      });
+      response.end(page);
+    });
+    routes.set("/contextView.js", ({ response }) =>
+      sendFile(
+        response,
+        options.contextScriptPath ?? DEFAULT_CONTEXT_SCRIPT_PATH,
+        "text/javascript; charset=utf-8",
+      ),
+    );
+    // The snapshot is built here, when a page asks, and never on the reply path.
+    routes.set("/api/context", ({ response }) => sendJson(response, 200, context.snapshot()));
+    // Only says that something changed; the page then fetches the snapshot at its own pace.
+    routes.set("/api/context/stream", ({ request, response }) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        connection: "keep-alive",
+      });
+      const write = (version: number): void => {
+        response.write(`data: ${version}\n\n`);
+      };
+      write(context.version);
+      const unsubscribe = context.subscribe(write);
+      const keepalive = setInterval(() => response.write(": keepalive\n\n"), SSE_KEEPALIVE_MS);
+      const close = (): void => {
+        unsubscribe();
+        clearInterval(keepalive);
+        streamClosers.delete(close);
+        response.end();
+      };
+      streamClosers.add(close);
+      request.once("close", close);
+    });
+  }
 
   // The few things the page may change. Everything else is read-only.
   const postRoutes = new Map<string, RouteHandler>();
@@ -299,13 +373,22 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
         sendText(response, 400, "bad request");
         return;
       }
-      const wanted = (body as { asm?: unknown } | null)?.asm;
-      if (typeof wanted !== "boolean") {
+      const { asm: wanted, lang } = (body ?? {}) as { asm?: unknown; lang?: unknown };
+      if (
+        (wanted === undefined && lang === undefined) ||
+        (wanted !== undefined && typeof wanted !== "boolean") ||
+        (lang !== undefined && !isCodeLanguage(lang))
+      ) {
         sendText(response, 400, "bad request");
         return;
       }
-      asm.setEnabled(wanted);
-      sendJson(response, 200, { asm: asm.enabled });
+      if (isCodeLanguage(lang)) {
+        asm.setLanguage(lang);
+      }
+      if (typeof wanted === "boolean") {
+        asm.setEnabled(wanted);
+      }
+      sendJson(response, 200, { asm: asm.enabled, lang: asm.language });
     });
   }
   if (avatar) {
@@ -375,8 +458,26 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
       if (avatar.feed.effects) {
         write({ type: "effects", ...avatar.feed.effects });
       }
+      // What has piled up so far, so that a page opened in the middle of a program shows it.
+      const board = avatar.asm?.snapshot();
+      if (board) {
+        response.write(`event: codeState\ndata: ${JSON.stringify(board)}\n\n`);
+      }
+      // Which version of the page this server serves. A page that was opened before a restart or
+      // an edit runs old scripts that do not know the newer events; told this, it reloads itself.
+      const writeVersion = (): void => {
+        void pageVersion().then((v) => {
+          if (!response.writableEnded) {
+            response.write(`event: version\ndata: ${JSON.stringify({ v })}\n\n`);
+          }
+        });
+      };
+      writeVersion();
       const unsubscribe = avatar.feed.subscribe(write);
-      const keepalive = setInterval(() => response.write(": keepalive\n\n"), SSE_KEEPALIVE_MS);
+      const keepalive = setInterval(() => {
+        response.write(": keepalive\n\n");
+        writeVersion();
+      }, SSE_KEEPALIVE_MS);
       const close = (): void => {
         unsubscribe();
         clearInterval(keepalive);

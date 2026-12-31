@@ -1,22 +1,37 @@
 #!/usr/bin/env python3
-"""Cut the base illustration and its expression variants into aligned parts.
+"""Cut the illustration and its variants into the parts of the 2D avatar.
 
-The source folder holds base.jpg, blink.jpg, happy.jpg and nohead.jpg (see generate_variants.cjs)."""
+The source folder holds base.jpg and the variants drawn from it by generate_variants.cjs:
+blink.jpg, happy.jpg (eyes), nohead.jpg (the body without the head), bald.jpg (the head without
+hair), noarms.jpg (the headless body without arms), legs.jpg (the legs without clothes over them)
+and armsup.jpg (both hands raised). All are the same size and line up pixel for pixel.
+
+Places are given in the units of meta.json (896 x 1200); the pictures may be larger.
+"""
 import json, sys
 import numpy as np
 from PIL import Image, ImageFilter
-from collections import deque
+from scipy import ndimage
 
+# usage: build_assets.py <source folder> <output folder> [where to write the reassembled figure]
 src, out = sys.argv[1], sys.argv[2]
+LW, LH = 896, 1200
 base = Image.open(src + '/base.jpg').convert('RGB')
+W, H = base.size
+K = W / LW
 B = np.asarray(base).astype(np.float32)
-H, W = B.shape[:2]
+
+def load(name):
+    return np.asarray(Image.open(f'{src}/{name}.jpg').convert('RGB').resize((W, H))).astype(np.float32)
+
+def px(v):
+    return int(round(v * K))
 
 def gray(a): return a.mean(2)
 
 def shift_of(v, box):
-    """Integer (dx, dy) that best aligns variant v to the base inside box."""
-    x0, y0, x1, y1 = box
+    """Integer (dx, dy) that best aligns variant v to the base inside box (logical units)."""
+    x0, y0, x1, y1 = [px(c) for c in box]
     a = gray(B)[y0:y1, x0:x1]; b = gray(v)[y0:y1, x0:x1]
     a = a - a.mean(); b = b - b.mean()
     c = np.fft.irfft2(np.fft.rfft2(a) * np.conj(np.fft.rfft2(b)), a.shape)
@@ -25,164 +40,172 @@ def shift_of(v, box):
     if dx > a.shape[1] // 2: dx -= a.shape[1]
     return int(dx), int(dy)
 
+def aligned(name, box):
+    v = load(name)
+    dx, dy = shift_of(v, box)
+    print(name, 'shift', dx, dy)
+    return np.roll(v, (dy, dx), (0, 1))
+
+def cutout(picture):
+    """True where a picture on the plain background shows the figure."""
+    bg = np.median(np.concatenate([picture[:8].reshape(-1, 3), picture[:, :8].reshape(-1, 3)]), 0)
+    near = np.abs(picture - bg).max(2) < 22
+    labels, _ = ndimage.label(near)
+    border = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    seen = np.isin(labels, border[border > 0])
+    # Background also shows through gaps the border cannot reach, such as between the hair and the
+    # neck: enclosed patches of the background colour that are large enough not to be highlights.
+    inner = (np.abs(picture - bg).max(2) < 12) & ~seen
+    labels, count = ndimage.label(inner)
+    sizes = ndimage.sum(inner, labels, range(1, count + 1))
+    seen |= np.isin(labels, 1 + np.nonzero(sizes >= 40 * K * K)[0])
+    return ~seen
+
+def soft(mask, grow=0.0, blur=1.0):
+    """A mask as opacity, grown or shrunk by `grow` logical pixels and feathered."""
+    r = int(round(abs(grow) * K))
+    if grow > 0: mask = ndimage.binary_dilation(mask, iterations=r)
+    if grow < 0: mask = ndimage.binary_erosion(mask, iterations=r)
+    return ndimage.gaussian_filter(mask.astype(np.float32), blur * K * 0.7)
+
+def close(mask, r): return ndimage.binary_closing(mask, iterations=px(r), border_value=0)
+def open_(mask, r): return ndimage.binary_opening(mask, iterations=px(r))
+def largest(mask, count=1):
+    labels, n = ndimage.label(mask)
+    sizes = ndimage.sum(mask, labels, range(1, n + 1))
+    keep = 1 + np.argsort(sizes)[::-1][:count]
+    return np.isin(labels, keep)
+
+def differs(a, b, threshold=30):
+    return np.abs(a - b).max(2) > threshold
+
+def save(name, picture, alpha):
+    alpha = np.clip(alpha, 0, 1)
+    # nothing is kept where the part is not, so that the files stay small
+    picture = np.where(alpha[..., None] > 0, picture, 0)
+    Image.fromarray(np.dstack([picture, alpha * 255]).astype(np.uint8)).save(f'{out}/{name}.png', optimize=True)
+    print(name, 'covers', round(float(alpha.mean()), 3))
+
+meta = {'width': LW, 'height': LH, 'parts': {}}
+
+# --- eyes -----------------------------------------------------------------------------------
 EYES = (372, 128, 520, 186)
-# The closed mouth of the base illustration. The page draws the mouth itself, as one shape that
-# opens from this line, so the line is covered with skin and its place is recorded.
-MOUTH = {'x': 448.5, 'y': 195.0, 'halfWidth': 14.5, 'sag': 3.4}
-MOUTH_BOX = (424, 186, 474, 208)
-meta = {'width': W, 'height': H, 'parts': {}}
-for name, region in (('blink', EYES), ('happy', EYES)):
-    v = np.asarray(Image.open(f'{src}/{name}.jpg').convert('RGB').resize((W, H))).astype(np.float32)
-    dx, dy = shift_of(v, (330, 90, 586, 346))
-    v = np.roll(v, (dy, dx), (0, 1))
-    x0, y0, x1, y1 = region
+for name in ('blink', 'happy'):
+    v = aligned(name, (330, 90, 586, 346))
+    x0, y0, x1, y1 = [px(c) for c in EYES]
     diff = np.abs(v - B).max(2)[y0:y1, x0:x1]
-    m = Image.fromarray(((diff > 26) * 255).astype(np.uint8))
-    m = m.filter(ImageFilter.MaxFilter(13)).filter(ImageFilter.GaussianBlur(3.5))
-    a = np.asarray(m).astype(np.float32) / 255
+    a = ndimage.gaussian_filter(ndimage.binary_dilation(diff > 26, iterations=px(6)).astype(np.float32), 3.5 * K * 0.7)
     a = np.clip(a * 1.6, 0, 1)
     # fade to zero at the rectangle border so no seams can appear
     yy, xx = np.mgrid[0:y1 - y0, 0:x1 - x0]
-    edge = np.minimum.reduce([xx, yy, x1 - x0 - 1 - xx, y1 - y0 - 1 - yy]) / 8.0
+    edge = np.minimum.reduce([xx, yy, x1 - x0 - 1 - xx, y1 - y0 - 1 - yy]) / (8.0 * K)
     a = a * np.clip(edge, 0, 1)
-    rgba = np.dstack([v[y0:y1, x0:x1], a * 255]).astype(np.uint8)
-    Image.fromarray(rgba).save(f'{out}/{name}.png')
-    meta['parts'][name] = {'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0}
-    print(name, 'shift', dx, dy, 'coverage', round(float(a.mean()), 3))
+    Image.fromarray(np.dstack([v[y0:y1, x0:x1], a * 255]).astype(np.uint8)).save(f'{out}/{name}.png')
+    meta['parts'][name] = {'x': EYES[0], 'y': EYES[1], 'w': EYES[2] - EYES[0], 'h': EYES[3] - EYES[1]}
 
-# skin over the closed mouth line
-x0, y0, x1, y1 = MOUTH_BOX
+# --- mouth ----------------------------------------------------------------------------------
+# The closed mouth of the illustration. The page draws the mouth itself, as one shape that opens
+# from this line, so the line is covered with skin and its place is recorded.
+MOUTH = {'x': 448.5, 'y': 195.0, 'halfWidth': 14.5, 'sag': 3.4}
+MOUTH_BOX = (424, 186, 474, 208)
+x0, y0, x1, y1 = [px(c) for c in MOUTH_BOX]
 box = B[y0:y1, x0:x1]
 skin = np.median(box.reshape(-1, 3), 0)
-line = Image.fromarray(((np.abs(box - skin).max(2) > 18) * 255).astype(np.uint8))
-cover = np.asarray(line.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(1.5))).astype(np.float32)
-cover = np.clip(cover * 1.8, 0, 255)
-Image.fromarray(np.dstack([np.broadcast_to(skin, box.shape), cover]).astype(np.uint8)).save(f'{out}/nomouth.png')
-meta['parts']['nomouth'] = {'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0}
+line = np.abs(box - skin).max(2) > 18
+cover = ndimage.gaussian_filter(ndimage.binary_dilation(line, iterations=px(3)).astype(np.float32), 1.5 * K * 0.7)
+Image.fromarray(np.dstack([np.broadcast_to(skin, box.shape), np.clip(cover * 1.8, 0, 1) * 255]).astype(np.uint8)).save(f'{out}/nomouth.png')
+meta['parts']['nomouth'] = {'x': MOUTH_BOX[0], 'y': MOUTH_BOX[1], 'w': MOUTH_BOX[2] - MOUTH_BOX[0], 'h': MOUTH_BOX[3] - MOUTH_BOX[1]}
 meta['mouth'] = MOUTH
 
-def cutout(picture):
-    """Opacity of a picture on the plain background: 0 where the background shows."""
-    bg = np.median(np.concatenate([picture[:8].reshape(-1, 3), picture[:, :8].reshape(-1, 3)]), 0)
-    near = np.abs(picture - bg).max(2) < 22
-    seen = np.zeros((H, W), bool)
-    dq = deque()
-    for x in range(W):
-        for y in (0, H - 1):
-            if near[y, x]: seen[y, x] = True; dq.append((y, x))
-    for y in range(H):
-        for x in (0, W - 1):
-            if near[y, x] and not seen[y, x]: seen[y, x] = True; dq.append((y, x))
-    while dq:
-        y, x = dq.popleft()
-        for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
-            if 0 <= ny < H and 0 <= nx < W and near[ny, nx] and not seen[ny, nx]:
-                seen[ny, nx] = True; dq.append((ny, nx))
-    # Background also shows through gaps the flood cannot reach, such as between the hair and the
-    # neck: enclosed patches of the background colour that are large enough not to be highlights.
-    inner = (np.abs(picture - bg).max(2) < 12) & ~seen
-    done = np.zeros((H, W), bool)
-    for sy, sx in zip(*np.nonzero(inner)):
-        if done[sy, sx]:
-            continue
-        patch = [(sy, sx)]
-        done[sy, sx] = True
-        i = 0
-        while i < len(patch):
-            y, x = patch[i]
-            i += 1
-            for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
-                if 0 <= ny < H and 0 <= nx < W and inner[ny, nx] and not done[ny, nx]:
-                    done[ny, nx] = True
-                    patch.append((ny, nx))
-        if len(patch) >= 40:
-            for y, x in patch:
-                seen[y, x] = True
-    alpha = Image.fromarray(((~seen) * 255).astype(np.uint8)).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(1.1))
-    return np.asarray(alpha).astype(np.float32) / 255
+# --- the figure, part by part -----------------------------------------------------------------
+BODY_BOX = (250, 300, 646, 700)
+nohead = aligned('nohead', BODY_BOX)
+bald = aligned('bald', BODY_BOX)
+noarms = aligned('noarms', (330, 300, 566, 700))
+legs = aligned('legs', (330, 760, 566, 1180))
+armsup = aligned('armsup', (380, 330, 516, 700))
+figure = cutout(B)
+ys, xs = np.mgrid[0:H, 0:W]
+ly, lx = ys / K, xs / K
 
-def soft(mask, grow=0, blur=1.0):
-    image = Image.fromarray((mask * 255).astype(np.uint8))
-    if grow > 0: image = image.filter(ImageFilter.MaxFilter(2 * grow + 1))
-    if grow < 0: image = image.filter(ImageFilter.MinFilter(-2 * grow + 1))
-    return np.asarray(image.filter(ImageFilter.GaussianBlur(blur))).astype(np.float32) / 255
-
-def save(name, picture, alpha):
-    Image.fromarray(np.dstack([picture, np.clip(alpha, 0, 1) * 255]).astype(np.uint8)).save(f'{out}/{name}.png')
-
-# The figure is cut into parts that turn on joints, as a skeleton does: the head on the neck,
-# the arms on the shoulders. nohead.jpg is the same illustration without the head; it supplies
-# what the head and the hair hide (the neck, the hood, the shoulders).
-N = np.asarray(Image.open(src + '/nohead.jpg').convert('RGB').resize((W, H))).astype(np.float32)
-dx, dy = shift_of(N, (250, 300, 646, 700))
-N = np.roll(N, (dy, dx), (0, 1))
-print('nohead shift', dx, dy)
+# The head: what the headless picture changed above the shoulders. The face keeps the skin of the
+# neck behind it, so the changed region has holes that are closed here; the hood, which is drawn a
+# little differently without the head, is not part of it.
 HEAD_BOTTOM = 300
-changed = np.abs(B - N).max(2) > 30
-changed[HEAD_BOTTOM:] = False
-# the head is the changed region around the face, with its holes closed
-closed = np.asarray(Image.fromarray((changed * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.MinFilter(7))) > 0
-# everything the outside cannot reach belongs to the head (the face keeps the skin of the neck
-# behind it, so it has not changed everywhere)
-outside = np.zeros((H, W), bool)
-dq = deque([(0, 0)])
-outside[0, 0] = True
-while dq:
-    y, x = dq.popleft()
-    for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
-        if 0 <= ny < H and 0 <= nx < W and not closed[ny, nx] and not outside[ny, nx]:
-            outside[ny, nx] = True; dq.append((ny, nx))
-region = ~outside
-# The hood is drawn a little differently without the head; it is not part of the head.
-hood = (B.sum(2) > 520) & (B[..., 2] - B[..., 0] > 40)
-hood[:205] = False
-region &= ~hood
-opened = np.asarray(Image.fromarray((region * 255).astype(np.uint8)).filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))) > 0
-region = np.zeros((H, W), bool)
-dq = deque([(100, 447)])
-region[100, 447] = True
-while dq:
-    y, x = dq.popleft()
-    for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
-        if 0 <= ny < H and 0 <= nx < W and opened[ny, nx] and not region[ny, nx]:
-            region[ny, nx] = True; dq.append((ny, nx))
-base_alpha = cutout(B)
-head = soft(region, 0, 0.8)
-save('head', B, base_alpha * head)
-# under the head: the picture without it, and the original everywhere else
-under = soft(region, 4, 2.0)[..., None]
-body = B * (1 - under) + N * under
-body_alpha = cutout(body)
+changed = differs(B, nohead) & (ly < HEAD_BOTTOM)
+head = ndimage.binary_fill_holes(close(changed, 3))
+hood = (B.sum(2) > 520) & (B[..., 2] - B[..., 0] > 40) & (ly >= 205)
+head = open_(head & ~hood, 2)
+labels, _ = ndimage.label(head)
+head = labels == labels[px(100), px(447)]
+head_wide = ndimage.binary_dilation(head, iterations=px(6))
 
-# The line where a sleeve lies against the body, down the picture's left side; the other side is
-# its mirror image. Each row is snapped to the drawn line near it.
-SEAM = [(296, 348), (300, 352), (340, 352), (380, 351), (420, 352), (460, 349), (500, 341), (540, 330), (560, 327), (580, 328), (597, 333), (606, 326)]
-SEAM_END = 720
-dark = B.sum(2)
-arms = np.zeros((H, W), np.float32)
-keep = np.ones((H, W), np.float32)
-xs = np.arange(W)
-seams = {}
-for side in (-1, 1):
-    line = []
-    for y in range(SEAM[0][0], SEAM_END):
-        guess = np.interp(y, [p[0] for p in SEAM], [p[1] for p in SEAM])
-        if side > 0: guess = W - guess
-        if y <= 590:
-            lo = int(round(guess)) - 7
-            guess = lo + int(np.argmin(dark[y, lo:lo + 15]))
-        line.append(guess)
-    # smooth the snapped line so that one stray dark pixel does not notch the cut
-    line = np.convolve(np.pad(line, 4, mode='edge'), np.ones(9) / 9, mode='valid')
-    seams[side] = line
-    for y, x in zip(range(SEAM[0][0], SEAM_END), line):
-        outward = (x - xs) * -side
-        # both parts keep the drawn line: the sleeve its inner edge, the body its outer edge
-        margin = 2.5 if y <= 590 else 0.5
-        arms[y] = np.maximum(arms[y], np.clip(outward + margin, 0, 1))
-        keep[y] = np.minimum(keep[y], np.clip(-outward + margin, 0, 1))
-save('arms', B, base_alpha * arms)
-save('body', body, body_alpha * keep)
-meta['seam'] = {'top': SEAM[0][0], 'left': [round(float(v), 1) for v in seams[-1][::8]]}
+# The hair (with the clip) is what the hairless picture removed; the face is the hairless head.
+# The hairless picture also redraws the eyes a little, so only what has the colours of the hair
+# (navy with lighter streaks) or of the clip (white, at its place) counts as hair.
+navy = (B[..., 2] - B[..., 0] > 25) & (B.sum(2) < 480)
+clip = (B.sum(2) > 520) & (lx > 366) & (lx < 412) & (ly > 88) & (ly < 126)
+hair = close(differs(B, bald) & head & (navy | clip), 1.5)
+hair = largest(open_(hair, 1), 3)
+bald_head = ndimage.binary_fill_holes(close(differs(bald, nohead) & (ly < HEAD_BOTTOM), 3)) & ~((bald.sum(2) > 520) & (bald[..., 2] - bald[..., 0] > 40) & (ly >= 205))
+bald_head = open_(bald_head, 2)
+labels, _ = ndimage.label(bald_head)
+bald_head = labels == labels[px(170), px(447)]
+# the neck belongs to the body
+bald_head &= ly < 231
+# under the hair the face is the hairless drawing; elsewhere it is the original, so that the eye
+# and mouth parts fit it exactly
+under_hair = soft(hair, 3, 2.0)[..., None]
+face_picture = B * (1 - under_hair) + bald * under_hair
+save('face', face_picture, soft(bald_head, 0, 0.8) * cutout(bald))
+save('hair', B, soft(hair, 0, 0.6) * figure)
+
+# The legs: the picture without clothes over them. The body: the armless, headless picture
+# without what belongs to the legs.
+leg_mask = cutout(legs)
+save('legs', legs, soft(leg_mask, 0, 0.8))
+clothes = open_(close(differs(noarms, legs, 24), 2), 2)
+body_mask = ndimage.binary_fill_holes(largest(cutout(noarms) & clothes))
+# The armless picture draws the sides of the body narrower than they are. The picture with raised
+# hands shows them as they are, so between the armpits the body is taken from it; the armless
+# picture stays under the head and at the shoulders, where a lowered arm would otherwise open a gap.
+ARMPIT = {'x': 322, 'y': 400, 'top': 250}
+shown_up = cutout(armsup)
+between = (lx >= ARMPIT['x']) & (lx <= LW - ARMPIT['x']) & (ly > ARMPIT['top'])
+torso = shown_up & open_(close(differs(armsup, legs, 24), 2), 2) & between & ~head_wide
+torso = ndimage.binary_fill_holes(largest(torso))
+# above the armpits the body keeps the outline of the shoulders it has with the arms down
+torso &= figure | (ly >= ARMPIT['y'])
+mix = soft(torso, -1, 1.0)[..., None]
+body_picture = noarms * (1 - mix) + armsup * mix
+body_mask = (body_mask & (figure | shown_up)) | torso
+save('body', body_picture, soft(body_mask, 0, 0.8))
+
+# The arms as they hang: what the original has beside this body. The arms raised: what the
+# picture with raised hands has outside the armpits, with a strip that reaches into the shoulder
+# so that the sleeve still covers the body when the arm comes down a little.
+side = np.abs(lx - LW / 2) > 83
+down = figure & ~head_wide & side & differs(B, body_picture) & ~(body_mask & ~differs(B, body_picture, 18))
+down = largest(open_(ndimage.binary_fill_holes(close(down, 2)), 4), 2)
+down = ndimage.binary_dilation(down, iterations=px(1.5)) & figure & ~head_wide
+save('arms', B, soft(down, 0, 0.8))
+outside = np.minimum(lx, LW - lx)
+reach = np.clip((ARMPIT['x'] + 46 - outside) / 24, 0, 1)
+up = shown_up & ~head_wide & (((outside < ARMPIT['x']) & (ly < ARMPIT['y'] + 8)) | ((reach > 0) & (ly < ARMPIT['y'] - 4)))
+up = largest(open_(up, 2), 2)
+save('armsup', armsup, soft(up, 0, 0.8) * np.where(outside < ARMPIT['x'], 1, reach))
+
+# How well the parts put together give back the original.
+def over(under, name):
+    part = np.asarray(Image.open(f'{out}/{name}.png')).astype(np.float32)
+    a = part[..., 3:] / 255
+    return under * (1 - a) + part[..., :3] * a
+bg = np.median(B[:8].reshape(-1, 3), 0)
+whole = np.broadcast_to(bg, B.shape)
+for name in ('legs', 'body', 'arms', 'face', 'hair'):
+    whole = over(whole, name)
+error = np.abs(whole - B).max(2)
+if len(sys.argv) > 3:
+    Image.fromarray(whole.astype(np.uint8)).save(sys.argv[3], quality=92)
+print('assembled against the original: mean difference', round(float(error.mean()), 2), 'of 255,', round(float((error > 40).mean() * 100), 3), '% of pixels differ by more than 40')
 json.dump(meta, open(f'{out}/meta.json', 'w'), indent=1)
-print('head', round(float((base_alpha * head).mean()), 3), 'arms', round(float((base_alpha * arms).mean()), 3))

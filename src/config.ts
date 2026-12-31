@@ -14,6 +14,12 @@ import {
   DEFAULT_BROWSER_SEARCH_URL,
 } from "./webResearch.js";
 import {
+  DEFAULT_GEMINI_MEMORY_MODEL,
+  DEFAULT_MEMORY_DIR,
+  DEFAULT_MEMORY_IDLE_SECONDS,
+  DEFAULT_MEMORY_MAX_CHARS,
+} from "./memory.js";
+import {
   DEFAULT_GEMINI_TTS_MODEL,
   DEFAULT_GEMINI_TTS_VOICE,
   DEFAULT_TTS_LEAD_IN_MS,
@@ -60,6 +66,14 @@ export interface AppConfig {
   browserSearchUrl: string;
   browseMaxSteps: number;
   browseMaxSeconds: number;
+  /** Folder of the long-term memory: the journal of what was said and what was consolidated from it. */
+  memoryDir: string;
+  /** Size of the consolidated memory in the reply prompt, in characters; 0 turns the memory off. */
+  memoryMaxChars: number;
+  /** How long nobody must have spoken before older talk is consolidated. */
+  memoryIdleSeconds: number;
+  /** Model that consolidates the memory. */
+  geminiMemoryModel: string;
   speakerMap: Map<string, string>;
   silenceTimeoutMs: number;
   debugVoice: boolean;
@@ -300,6 +314,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       10,
       180,
     ),
+    memoryDir: env.MEMORY_DIR?.trim() || DEFAULT_MEMORY_DIR,
+    memoryMaxChars: parseBoundedInt(
+      "MEMORY_MAX_CHARS",
+      env.MEMORY_MAX_CHARS,
+      DEFAULT_MEMORY_MAX_CHARS,
+      0,
+      20_000,
+    ),
+    memoryIdleSeconds: parseBoundedInt(
+      "MEMORY_IDLE_SECONDS",
+      env.MEMORY_IDLE_SECONDS,
+      DEFAULT_MEMORY_IDLE_SECONDS,
+      5,
+      3_600,
+    ),
+    geminiMemoryModel: env.GEMINI_MEMORY_MODEL?.trim() || DEFAULT_GEMINI_MEMORY_MODEL,
     speakerMap: parseSpeakerMap(env.SPEAKER_MAP),
     silenceTimeoutMs: parseBoundedInt(
       "SILENCE_TIMEOUT_MS",

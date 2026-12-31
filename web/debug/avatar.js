@@ -698,8 +698,17 @@ const bubble = createSpeechBubble({
   textElement: document.getElementById("avatar-bubble-text"),
   toggle: document.getElementById("avatar-bubble-toggle"),
 });
+// The version of the page's files that this page was loaded with, as the bot first reports it.
+let loadedVersion = null;
 function connect() {
   const source = new EventSource("api/avatar/stream");
+  // After the bot restarts or the page's files change, this page's scripts are old and may not
+  // know the events the bot now sends (nothing would be shown). Load the new ones.
+  source.addEventListener("version", (event) => {
+    const { v } = JSON.parse(event.data);
+    if (loadedVersion === null) loadedVersion = v;
+    else if (v !== loadedVersion) location.reload();
+  });
   source.addEventListener("speech", (event) => {
     if (testing) return;
     const { speaking, text } = JSON.parse(event.data);
@@ -711,12 +720,17 @@ function connect() {
       else bubble.stop();
     }, delayMs);
   });
-  source.addEventListener("asm", (event) => {
-    if (testing) return;
-    const { line } = JSON.parse(event.data);
-    setTimeout(() => { if (!testing) asm.emit(line, motion.pose.open); }, delayMs);
+  // The lines pile up on the board also during the mouth test, so that none is lost.
+  source.addEventListener("code", (event) => {
+    const line = JSON.parse(event.data);
+    setTimeout(() => asm.line(line, motion.pose.open), delayMs);
   });
-  source.addEventListener("effects", (event) => asm.setEnabled(JSON.parse(event.data).asm));
+  source.addEventListener("codeDone", (event) => {
+    const done = JSON.parse(event.data);
+    setTimeout(() => asm.done(done), delayMs + 400);
+  });
+  source.addEventListener("codeState", (event) => asm.restore(JSON.parse(event.data)));
+  source.addEventListener("effects", (event) => asm.setState(JSON.parse(event.data)));
   source.addEventListener("caption", (event) => {
     if (testing) return;
     const { chars } = JSON.parse(event.data);
@@ -820,6 +834,8 @@ if (view || view2d) {
 // --- assembly code streaming out of the mouth while speaking
 const asm = createAsmStream({
   layer: document.getElementById("avatar-asm"),
+  board: document.getElementById("avatar-code"),
+  select: document.getElementById("avatar-code-lang"),
   toggle: document.getElementById("avatar-asm-toggle"),
 });
 

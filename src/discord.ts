@@ -5,7 +5,7 @@ import {
   joinVoiceChannel,
   type VoiceConnection,
 } from "@discordjs/voice";
-import type { AsmStream } from "./asmStream.js";
+import type { AsmStream, StageRequest } from "./asmStream.js";
 import { createMouthObserver, type AvatarFeed } from "./avatarFeed.js";
 import { parsePoseDirective, type AvatarPose } from "./avatarPose.js";
 import {
@@ -32,6 +32,7 @@ import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
 import { createChromeLauncher } from "./webBrowser.js";
 import { BROWSE_AGENT_PROMPT, createWebResearcher, type BrowserMonitor } from "./webResearch.js";
+import type { ContextView } from "./contextView.js";
 import {
   MAX_UPLOAD_BYTES,
   createGeminiFileWriter,
@@ -42,8 +43,10 @@ import {
 import {
   createConversationResponder,
   createGeminiReplyGenerator,
+  fetchInputTokenLimit,
   estimateSpokenText,
   isSubstantiveUtterance,
+  type ConversationEvent,
   parseAttachmentNotes,
   type BrowseOutcome,
   type ConversationResponder,
@@ -55,6 +58,11 @@ import {
   type VoiceSpeaker,
 } from "./speaker.js";
 import { createCatchphraseLimiter } from "./catchphrase.js";
+import {
+  createConversationMemory,
+  createGeminiMemoryConsolidator,
+  type ConversationMemory,
+} from "./memory.js";
 import { createGeminiTranscriber } from "./transcriber.js";
 import { createVoiceFloorDetector } from "./voiceFloor.js";
 import { ignoreUnreadablePackets } from "./voiceReceiver.js";
@@ -325,11 +333,16 @@ export interface BotOptions {
   asmStream?: AsmStream;
   /** Shows what the AI's browser is doing in the debug view, and keeps its last screenshot. */
   browserMonitor?: BrowserMonitor;
+  /** The restart that began this run, so that the AI knows about it. */
+  restartEvent?: ConversationEvent;
+  /** Records what each reply was generated from, for the debug view. */
+  contextView?: ContextView;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
   const avatarFeed = options.avatarFeed;
   const asmStream = options.asmStream;
+  const contextView = options.contextView;
   let configuredLogChannel: GuildBasedChannel | null = null;
   let lastVoiceLogChannel: VoiceBasedChannel | null = null;
   let lastSendChannelId: string | null = null;
@@ -382,6 +395,30 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
   const systemPrompt = loadSystemPrompt(config.characterPromptPath, config.replyPromptPath);
   // One limiter for the process, so leaving and joining the voice channel does not reset it.
   const catchphrase = createCatchphraseLimiter();
+  // One memory for the process: it outlives the voice sessions, and the restarts through its files.
+  let memory: ConversationMemory | undefined;
+  if (config.memoryMaxChars > 0) {
+    const created = createConversationMemory({
+      dir: config.memoryDir,
+      consolidator: createGeminiMemoryConsolidator({
+        apiKey: config.geminiApiKey,
+        model: config.geminiMemoryModel,
+      }),
+      maxChars: config.memoryMaxChars,
+      idleMs: config.memoryIdleSeconds * 1000,
+      redact: (text) => redactConfigValues(text, config),
+      log: (message) => log("MEMORY", message),
+    });
+    try {
+      await created.load();
+      memory = created;
+      log("MEMORY", `long-term memory in ${config.memoryDir}/ (${created.promptText()?.length ?? 0}/${config.memoryMaxChars} chars)`);
+    } catch (error) {
+      // The bot talks without a memory rather than not at all.
+      const message = error instanceof Error ? error.message : String(error);
+      log("WARN", `long-term memory disabled: ${message}`);
+    }
+  }
   const transcriber = createGeminiTranscriber({
     apiKey: config.geminiApiKey,
     model: config.geminiModel,
@@ -397,7 +434,29 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     model: config.geminiTtsModel,
     voice: config.geminiTtsVoice,
     volume: config.ttsVolumePercent / 100,
+    ...(contextView ? { recordCall: (call) => contextView.beginSpeech(call) } : {}),
   });
+  if (contextView) {
+    contextView.configure({
+      model: config.geminiReplyModel,
+      systemSections: [
+        { key: "character", label: config.characterPromptPath, text: characterPrompt },
+        // The system instruction is the two files joined by a blank line.
+        {
+          key: "system",
+          label: config.replyPromptPath,
+          text: systemPrompt.slice(characterPrompt.length).trimStart(),
+        },
+      ],
+    });
+    // Asked once, beside everything else: the view shows no share of the limit until it is known.
+    void fetchInputTokenLimit(config.geminiApiKey, config.geminiReplyModel)
+      .then((inputTokenLimit) => contextView.configure({ inputTokenLimit }))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log("WARN", `could not read the input token limit of the reply model: ${message}`);
+      });
+  }
   await registerGuildCommands(config, log);
 
   let canReadAllPosts = false;
@@ -799,6 +858,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       return true;
     }
     activeSession = null;
+    memory?.setPresence(false);
     session.abortController.abort();
     session.responder.stop();
     session.stopFloor();
@@ -952,12 +1012,14 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
 
     const responder = createConversationResponder({
       generator: replyGenerator,
+      event: options.restartEvent,
       debounceMs: config.replyDebounceMs,
       maxWaitMs: config.replyMaxWaitMs,
       isSpeakerBusy: () => speaker.isBusy(),
       getFloorSilenceMs: () => floorDetector.getSilenceMs(),
       quietGapMs: config.voiceQuietGapMs,
       chatContext,
+      ...(contextView ? { contextView } : {}),
       onChatLookStart: () => {
         speaker.speak(CHAT_LOOK_FILLER);
       },
@@ -969,6 +1031,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       },
       getFileShareStatus,
       getCatchphraseStatus: () => catchphrase.describe(),
+      ...(memory ? { memory } : {}),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {
@@ -979,9 +1042,17 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       ...(asmStream
         ? {
             getStageStatus: () => asmStream.describe(),
-            onStageRequest: (request: { asm: boolean }) => {
-              const changed = asmStream.setEnabled(request.asm);
-              log("STAGE", `assembly effect ${request.asm ? "on" : "off"}${changed ? "" : " (already)"}`);
+            onStageRequest: (request: StageRequest) => {
+              const changes: string[] = [];
+              if (request.lang !== null) {
+                const changed = asmStream.setLanguage(request.lang);
+                changes.push(`language ${request.lang}${changed ? "" : " (already)"}`);
+              }
+              if (request.asm !== null) {
+                const changed = asmStream.setEnabled(request.asm);
+                changes.push(`${request.asm ? "on" : "off"}${changed ? "" : " (already)"}`);
+              }
+              log("STAGE", `code effect ${changes.join(", ")}`);
             },
           }
         : {}),
@@ -1128,6 +1199,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       void bargeInConfirmer.handleSustainedVoice();
     };
 
+    memory?.setPresence(true);
     activeSession = {
       guildId: guild.id,
       channelId: channel.id,
@@ -1450,6 +1522,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
           : Promise.resolve(),
       ]);
       chatLogger.stop();
+      await memory?.stop();
       await client.destroy();
     },
   };
