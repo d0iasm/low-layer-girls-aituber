@@ -4,6 +4,7 @@ import {
   DEFAULT_REPLY_MAX_WAIT_MS,
   DEFAULT_REPLY_PROMPT_PATH,
 } from "./responder.js";
+import { DEFAULT_AVATAR_VRM_PATH } from "./avatarFeed.js";
 import { DEFAULT_DEBUG_WEB_PORT } from "./debugServer.js";
 import { DEFAULT_SHARE_DIR } from "./fileShare.js";
 import {
@@ -52,6 +53,8 @@ export interface AppConfig {
   debugVoice: boolean;
   /** Port of the loopback-only debug web view; 0 disables it. */
   debugWebPort: number;
+  /** VRM model shown in the debug web view. */
+  avatarVrmPath: string;
 }
 
 const DEFAULT_SILENCE_TIMEOUT_MS = 500;
@@ -268,5 +271,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       0,
       65_535,
     ),
+    avatarVrmPath: env.AVATAR_VRM_PATH?.trim() || DEFAULT_AVATAR_VRM_PATH,
   };
 }

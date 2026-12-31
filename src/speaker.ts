@@ -6,6 +6,7 @@ import {
   createAudioPlayer,
   createAudioResource,
   type AudioPlayerState,
+  type AudioResource,
   type VoiceConnection,
 } from "@discordjs/voice";
 import { GoogleGenAI } from "@google/genai";
@@ -88,6 +89,14 @@ export interface SpeechSynthesizer {
   synthesize(text: string, signal?: AbortSignal): AsyncIterable<Buffer>;
 }
 
+/** Watches one reply: first its audio in playback order, then when it is really playing. */
+export interface SpeechObserver {
+  /** Every PCM chunk queued for playback (48kHz stereo, lead-in included), before it can play. */
+  push(pcm48kStereo: Buffer): void;
+  start(): void;
+  end(): void;
+}
+
 export type ReplyDropReason = "superseded" | "busy-timeout";
 
 export interface VoiceSpeakerOptions {
@@ -100,6 +109,8 @@ export interface VoiceSpeakerOptions {
    */
   leadInMs?: number;
   stopPlayback?: () => void;
+  /** Called once per reply. The observer must be cheap: it runs on the playback path. */
+  observeSpeech?: () => SpeechObserver;
   /** `synthesisMs` is the time until enough audio was buffered to start. */
   onStart?: (text: string, synthesisMs: number) => void;
   /** `playedMs` is how long the reply had been playing, including the lead-in silence. */
@@ -283,7 +294,11 @@ interface BufferedSpeech {
   ready: Promise<boolean>;
 }
 
-function bufferSpeech(chunks: AsyncIterable<Buffer>, leadInMs: number): BufferedSpeech {
+function bufferSpeech(
+  chunks: AsyncIterable<Buffer>,
+  leadInMs: number,
+  observe?: (chunk: Buffer) => void,
+): BufferedSpeech {
   const stream = new Readable({ read() {} });
   // Failures before playback surface through `ready` or `stream.errored`.
   stream.on("error", () => {});
@@ -302,8 +317,10 @@ function bufferSpeech(chunks: AsyncIterable<Buffer>, leadInMs: number): Buffered
           continue;
         }
         if (bufferedBytes === 0 && leadIn.length > 0) {
+          observe?.(leadIn);
           stream.push(leadIn);
         }
+        observe?.(chunk);
         stream.push(chunk);
         bufferedBytes += chunk.length;
         if (bufferedBytes >= readyBytes) {
@@ -332,9 +349,27 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
     const signal = AbortSignal.any([sessionAbort.signal, attempt.signal]);
     const synthesisStartedAt = performance.now();
     let synthesisMs = 0;
+    // Observing is optional decoration: a failure there must never cost the reply.
+    let observer: SpeechObserver | null = null;
+    const observe = (action: (observer: SpeechObserver) => void): void => {
+      if (!observer) {
+        return;
+      }
+      try {
+        action(observer);
+      } catch {
+        observer = null;
+      }
+    };
+    try {
+      observer = options.observeSpeech?.() ?? null;
+    } catch {
+      observer = null;
+    }
     const speech = bufferSpeech(
       options.synthesizer.synthesize(text, signal),
       options.leadInMs ?? 0,
+      observer ? (chunk) => observe((current) => current.push(chunk)) : undefined,
     );
     try {
       const hasAudio = await speech.ready;
@@ -373,6 +408,7 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
     const playbackStartedAt = performance.now();
     try {
       options.onStart?.(text, synthesisMs);
+      observe((current) => current.start());
       await options.playPcm(speech.stream, signal);
     } catch (error: unknown) {
       if (!signal.aborted) {
@@ -380,6 +416,7 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
       }
     } finally {
       speech.stream.destroy();
+      observe((current) => current.end());
       options.onPlaybackEnd?.(
         attempt.signal.aborted,
         text,
@@ -457,6 +494,8 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
 
 export interface DiscordAudioPlayback {
   playPcm(pcm48kStereo: Readable, signal: AbortSignal): Promise<void>;
+  /** Audio of the current reply handed to Discord so far, or null when nothing is playing. */
+  positionMs(): number | null;
   stop(): void;
   dispose(): void;
 }
@@ -473,6 +512,7 @@ export function createDiscordAudioPlayback(
   });
   const subscription = connection.subscribe(player);
   let activeErrorHandler: ((error: Error) => void) | null = null;
+  let activeResource: AudioResource | null = null;
 
   player.on("error", (error) => {
     if (activeErrorHandler) {
@@ -492,8 +532,12 @@ export function createDiscordAudioPlayback(
 
       return new Promise<void>((resolve, reject) => {
         let settled = false;
+        let resource: AudioResource | null = null;
 
         const cleanup = (): void => {
+          if (activeResource === resource) {
+            activeResource = null;
+          }
           player.off("stateChange", onStateChange);
           signal.removeEventListener("abort", onAbort);
           if (activeErrorHandler === onError) {
@@ -538,9 +582,10 @@ export function createDiscordAudioPlayback(
         signal.addEventListener("abort", onAbort, { once: true });
 
         try {
-          const resource = createAudioResource(pcm48kStereo, {
+          resource = createAudioResource(pcm48kStereo, {
             inputType: StreamType.Raw,
           });
+          activeResource = resource;
           player.play(resource);
           if (player.state.status === AudioPlayerStatus.Idle) {
             finishResolve();
@@ -549,6 +594,9 @@ export function createDiscordAudioPlayback(
           onError(error instanceof Error ? error : new Error(String(error)));
         }
       });
+    },
+    positionMs(): number | null {
+      return activeResource && !activeResource.ended ? activeResource.playbackDuration : null;
     },
     stop(): void {
       player.stop(true);

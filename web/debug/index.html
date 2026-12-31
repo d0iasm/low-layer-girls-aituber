@@ -11,6 +11,7 @@
     --accent: #2f6fd6; --row-hover: #eef2f7;
     --c-text: #1f7a4d; --c-reply: #7a3fc4; --c-speak: #1d6fb8; --c-warn: #a36200;
     --c-error: #c62f2f; --c-voice: #0f7f86; --c-dim: #8a929e; --c-bot: #4a5360;
+    --stage-top: #dfe9f7; --stage-bottom: #f4f6fa;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -18,6 +19,7 @@
       --accent: #6ea4f5; --row-hover: #222832;
       --c-text: #5fd39a; --c-reply: #c39bf5; --c-speak: #6fb8f2; --c-warn: #e8b04b;
       --c-error: #ff7b7b; --c-voice: #55cdd4; --c-dim: #6f7885; --c-bot: #aab3c0;
+      --stage-top: #232b3a; --stage-bottom: #181c23;
     }
   }
   * { box-sizing: border-box; }
@@ -57,7 +59,46 @@
   .chip[aria-pressed="false"] { opacity: 0.4; text-decoration: line-through; }
   .toolbar button { font-family: inherit; border-radius: 6px; padding: 3px 10px; }
   #count { color: var(--muted); font-size: 12px; white-space: nowrap; }
-  main { flex: 1; min-height: 0; position: relative; }
+  main { flex: 1; min-height: 0; display: flex; }
+  #log-pane { flex: 1; min-width: 0; position: relative; }
+  #side-toggle { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; cursor: pointer; }
+  #avatar-panel {
+    flex: none; width: min(360px, 40vw); display: flex; flex-direction: column;
+    background: var(--panel); border-left: 1px solid var(--line);
+  }
+  #avatar-panel[hidden] { display: none; }
+  #avatar-stage {
+    flex: 1; min-height: 0; position: relative; overflow: hidden;
+    background: linear-gradient(var(--stage-top), var(--stage-bottom));
+  }
+  #avatar-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #avatar-message {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 16px; text-align: center; color: var(--muted);
+  }
+  #avatar-message[hidden] { display: none; }
+  #avatar-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px;
+    border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
+  }
+  #avatar-speech { display: flex; align-items: center; gap: 6px; color: var(--text); }
+  #avatar-speech::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c-dim); }
+  #avatar-speech[data-state="speaking"]::before { background: var(--c-reply); }
+  #avatar-speech[data-state="closed"]::before { background: var(--c-error); }
+  #avatar-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  #avatar-bar label { display: flex; align-items: center; gap: 6px; }
+  #avatar-bar input[type="range"] { width: 110px; }
+  #avatar-bar button {
+    font: inherit; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--text); cursor: pointer;
+  }
+  body[data-tab="avatar"] .toolbar, body[data-tab="avatar"] #log-pane,
+  body[data-tab="avatar"] #side-toggle { display: none; }
+  body[data-tab="avatar"] #avatar-panel { flex: 1; width: auto; border-left: 0; }
+  /* ?avatar=only: nothing but the avatar on a transparent page, for capturing in OBS. */
+  body[data-only] { background: transparent; }
+  body[data-only] header, body[data-only] #avatar-bar { display: none; }
+  body[data-only] #avatar-panel, body[data-only] #avatar-stage { background: transparent; }
   #log {
     height: 100%; overflow-y: auto; padding: 4px 0;
     font: 13px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK JP", monospace;
@@ -89,7 +130,11 @@
 <header>
   <h1>ノア デバッグ</h1>
   <!-- 機能を足すときは、ここにタブを、main に対応するパネルを追加する -->
-  <nav role="tablist"><button role="tab" aria-selected="true">ログ</button></nav>
+  <nav role="tablist">
+    <button role="tab" data-tab="log" aria-selected="true">ログ</button>
+    <button role="tab" data-tab="avatar" aria-selected="false">アバター</button>
+  </nav>
+  <label id="side-toggle"><input id="side-avatar" type="checkbox" checked>ログの横にアバター</label>
   <span id="status" data-state="connecting">接続中…</span>
 </header>
 <div class="toolbar">
@@ -99,11 +144,69 @@
   <button id="clear" type="button">表示をクリア</button>
 </div>
 <main>
-  <div id="log" role="log" aria-live="off"><div id="empty">ログを待っています…</div></div>
-  <button id="follow" type="button" hidden>↓ 最新へ</button>
+  <div id="log-pane">
+    <div id="log" role="log" aria-live="off"><div id="empty">ログを待っています…</div></div>
+    <button id="follow" type="button" hidden>↓ 最新へ</button>
+  </div>
+  <!-- アバター（web/debug/avatar.js）。ログのタブでは横に、アバターのタブでは全面に表示する -->
+  <aside id="avatar-panel" aria-label="アバター">
+    <div id="avatar-stage">
+      <canvas id="avatar-canvas"></canvas>
+      <div id="avatar-message" hidden></div>
+    </div>
+    <div id="avatar-bar">
+      <span id="avatar-speech" data-state="quiet">接続中…</span>
+      <span id="avatar-model"></span>
+      <label title="Discordで声が聞こえるまでの遅れに、口の動きを合わせます">口の遅れ
+        <input id="avatar-delay" type="range" min="0" max="500" step="10">
+        <span id="avatar-delay-value"></span>
+      </label>
+      <button id="avatar-test" type="button">口のテスト</button>
+    </div>
+  </aside>
 </main>
+<script type="importmap">
+{"imports": {
+  "three": "./vendor/three/build/three.module.js",
+  "three/addons/": "./vendor/three/examples/jsm/",
+  "@pixiv/three-vrm": "./vendor/three-vrm/three-vrm.module.min.js"
+}}
+</script>
+<script type="module" src="avatar.js"></script>
 <script>
 "use strict";
+// Tabs. The avatar panel sits beside the log, or fills the page on its own tab.
+const SIDE_AVATAR_KEY = "noa-debug-side-avatar";
+const TAB_KEY = "noa-debug-tab";
+const avatarPanel = document.getElementById("avatar-panel");
+const sideAvatarEl = document.getElementById("side-avatar");
+const tabButtons = [...document.querySelectorAll('nav [role="tab"]')];
+const avatarOnly = new URLSearchParams(location.search).get("avatar") === "only";
+try { sideAvatarEl.checked = localStorage.getItem(SIDE_AVATAR_KEY) !== "0"; } catch {}
+function selectTab(tab) {
+  document.body.dataset.tab = tab;
+  for (const button of tabButtons) button.setAttribute("aria-selected", String(button.dataset.tab === tab));
+  avatarPanel.hidden = tab === "log" && !sideAvatarEl.checked;
+}
+for (const button of tabButtons) {
+  button.addEventListener("click", () => {
+    try { localStorage.setItem(TAB_KEY, button.dataset.tab); } catch {}
+    selectTab(button.dataset.tab);
+  });
+}
+sideAvatarEl.addEventListener("change", () => {
+  try { localStorage.setItem(SIDE_AVATAR_KEY, sideAvatarEl.checked ? "1" : "0"); } catch {}
+  selectTab(document.body.dataset.tab);
+});
+if (avatarOnly) {
+  document.body.dataset.only = "";
+  selectTab("avatar");
+} else {
+  let savedTab = "log";
+  try { savedTab = localStorage.getItem(TAB_KEY) === "avatar" ? "avatar" : "log"; } catch {}
+  selectTab(savedTab);
+}
+
 const MAX_ROWS = 5000;
 const HIDDEN_TAGS_KEY = "noa-debug-hidden-tags";
 const logEl = document.getElementById("log");

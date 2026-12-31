@@ -9,3 +9,5 @@ dist/
 *.pcm
 share/*
 !share/README.md
+avatar/*
+!avatar/README.md

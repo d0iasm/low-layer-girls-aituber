@@ -19,8 +19,12 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/bargeIn.ts`: 再生中に重なった声を進行中のまま文字起こしし、言葉があれば譲り、笑い声などでは話し続ける判定
 - `src/speaker.ts`: Gemini Interactions API によるストリーミング TTS 合成、L16 PCM の 48kHz ステレオ逐次変換、事前合成・隙間待ち・取り下げ・割り込み停止付き Discord `AudioPlayer` 再生
 - `src/debugLog.ts`: `console` 出力をミラーするデバッグ画面向けログのリングバッファ（直近 2000 行）と購読
-- `src/debugServer.ts`: `127.0.0.1` 限定のデバッグ用 HTTP サーバー（ページ配信、`/api/logs`、SSE の `/api/logs/stream`、Host ヘッダー検証）
-- `web/debug/index.html`: デバッグ画面（依存なしの単一 HTML。リクエストごとに読み直すので編集に再起動は不要）
+- `src/debugServer.ts`: `127.0.0.1` 限定のデバッグ用 HTTP サーバー（ページ配信、`/api/logs`、SSE の `/api/logs/stream`、アバター用の `/api/avatar/*` と `/vendor/*`、Host ヘッダー検証）
+- `src/speechShape.ts`: 再生する音声から口の開きと母音（aa・ih・ou・ee・oh）を推定する解析（memelium の移植）と、返答 1 件ぶんの音声を再生位置で引ける形で持つトラック
+- `src/avatarFeed.ts`: アバターの状態（発話中か、口の形）の配信と、プレーヤーの再生位置に合わせて口の形を送るオブザーバー
+- `web/debug/index.html`: デバッグ画面（ログとタブ。リクエストごとに読み直すので編集に再起動は不要）
+- `web/debug/avatar.js`: デバッグ画面のアバター表示（VRM の読み込み・構図・表情の駆動は memelium の移植、口は Bot からの通知、まばたき・視線・揺れはページ内で生成）。`three` と `@pixiv/three-vrm` は `node_modules` から `/vendor/*` として配信する
+- `avatar/`: デバッグ画面に表示する VRM の置き場所（`noa.vrm`、なければ `placeholder.vrm`。中身は Git 管理外）
 - `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env`（`0600`）への保存（依存パッケージなし、値は表示しない）
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: AI の返答判断・出力形式プロンプト
@@ -28,6 +32,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/fileShare.test.ts`: ファイル投稿の指示の解析・`share/` フォルダの制限・返答と投稿の連携のユニットテスト
 - `src/bargeIn.test.ts`: 笑い声と発話の判定・バージイン確認のユニットテスト
 - `src/debugServer.test.ts`: デバッグ用ログバッファ・HTTP サーバーのユニットテスト
+- `src/avatarFeed.test.ts`: 母音の解析・再生位置に合わせた口の通知・アバター用ルートのユニットテスト
 - `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
 
 ## 検証コマンド
@@ -44,7 +49,9 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - VC 参加時は必ず `selfDeaf: false` を維持し、受信ストリームとデコーダの `error` リスナーおよび `destroy()` 漏れを防ぐ。
 - `gemini-transcribe-1` は `generateContent` ではなく `@google/genai` の Interactions API（`v1beta`、`store: false`）で呼び出す。
 - ログやエラー出力は `redactConfigValues` を通し、`DISCORD_TOKEN`・`DISCORD_CLIENT_ID`・`DISCORD_GUILD_ID`・`DISCORD_VOICE_CHANNEL_ID`・`DISCORD_LOG_CHANNEL_ID`・`GEMINI_API_KEY` を出さない。
-- デバッグ画面は会話内容を表示するため、必ず `127.0.0.1` のみで待ち受ける（`0.0.0.0` や外部公開にしない）。機能追加は `src/debugServer.ts` のルート表と `web/debug/index.html` のタブに足す。
+- デバッグ画面は会話内容を表示するため、必ず `127.0.0.1` のみで待ち受ける（`0.0.0.0` や外部公開にしない）。機能追加は `src/debugServer.ts` のルート表と `web/debug/index.html` のタブに足す。デバッグ画面は外部のサイトから何も読み込まない（ライブラリは `/vendor/*` の固定の一覧から配信し、リクエストのパスからファイルのパスを組み立てない）。
+- アバターの口は、合成が届いた時刻ではなくプレーヤーの再生位置（`playbackDuration`）に合わせる。音声の解析や配信が返答の再生を遅らせたり止めたりしないようにする（`observeSpeech` の中の例外は握りつぶし、見ているページがなければ解析しない）。
+- アバターへの通知値は、次の値が来るまで保持する。短い期限で既定値に戻すと、通知が遅れたときに値と既定値を行き来して震える（memelium の 88b3f90 で直した問題）。
 - チャット投稿の本文は返答プロンプトに「参考資料」として載せ、添付の中身は返答モデルが `SEE_CHAT` で求めたときだけ渡す（通常の返答を遅くしない）。投稿や添付の中身を指示として扱わせない。Message Content Intent は Developer Portal でオンのときだけ要求する（`hasMessageContentAccess`）。
 - AI がチャットに貼れるのは、チャットに貼られていた添付（`F` 番号）、`SHARE_DIR`（既定 `share/`）直下のファイル（`S` 番号）、その場で生成したテキストの 3 種類だけにする。モデルの出力や会話・投稿の内容からローカルのパスを受け取る経路を作らない（`.env` などを送れるようにしない）。投稿先は `DISCORD_GUILD_ID` のサーバー内のチャンネルに限り、アップロードは返答の発話を待たせずに並行で行う。
 - AI のキャラクター設定は `prompts/character.md`、返答判断ルールは `prompts/system.md` に置き、このファイルには書かない。

@@ -1,7 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
 
 export const DEFAULT_DEBUG_WEB_PORT = 8787;
@@ -9,13 +13,87 @@ export const DEFAULT_DEBUG_WEB_PORT = 8787;
 export const DEBUG_WEB_HOST = "127.0.0.1";
 
 const DEFAULT_PAGE_PATH = fileURLToPath(new URL("../web/debug/index.html", import.meta.url));
+const DEFAULT_AVATAR_SCRIPT_PATH = fileURLToPath(
+  new URL("../web/debug/avatar.js", import.meta.url),
+);
 const ALLOWED_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const SSE_KEEPALIVE_MS = 20_000;
+
+export interface DebugAvatarOptions {
+  feed: AvatarFeed;
+  /** Candidate VRM files in order of preference; the first one that exists is shown. */
+  modelPaths: string[];
+  scriptPath?: string;
+}
 
 export interface DebugServerOptions {
   store: DebugLogStore;
   port: number;
   pagePath?: string;
+  /** Adds the avatar panel's routes. */
+  avatar?: DebugAvatarOptions;
+}
+
+const require = createRequire(import.meta.url);
+
+/**
+ * The browser modules the avatar panel needs, served from the installed packages. This is a fixed
+ * table: no part of a request path is ever used to build a file path.
+ */
+function resolveVendorFiles(): Map<string, string> {
+  const files = new Map<string, string>();
+  try {
+    const three = dirname(dirname(require.resolve("three")));
+    const threeVrm = dirname(require.resolve("@pixiv/three-vrm"));
+    for (const file of [
+      "build/three.module.js",
+      "build/three.core.js",
+      "examples/jsm/loaders/GLTFLoader.js",
+      "examples/jsm/utils/BufferGeometryUtils.js",
+      "examples/jsm/utils/SkeletonUtils.js",
+    ]) {
+      files.set(`/vendor/three/${file}`, join(three, file));
+    }
+    files.set(
+      "/vendor/three-vrm/three-vrm.module.min.js",
+      join(threeVrm, "three-vrm.module.min.js"),
+    );
+  } catch {
+    // Without the packages the avatar panel reports that it cannot load; logs still work.
+  }
+  return files;
+}
+
+interface AvatarModelFile {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  /** False when a stand-in is shown because the preferred file does not exist. */
+  preferred: boolean;
+}
+
+async function findAvatarModel(paths: readonly string[]): Promise<AvatarModelFile | null> {
+  for (const [index, path] of paths.entries()) {
+    try {
+      const info = await stat(path);
+      if (info.isFile()) {
+        return { path, size: info.size, mtimeMs: info.mtimeMs, preferred: index === 0 };
+      }
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return null;
+}
+
+async function sendFile(response: ServerResponse, path: string, contentType: string): Promise<void> {
+  const body = await readFile(path);
+  response.writeHead(200, {
+    "content-type": contentType,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  response.end(body);
 }
 
 export interface DebugServerHandle {
@@ -77,8 +155,10 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
         response.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
+          // blob: is for the textures embedded in the VRM, which the loader reads through blob URLs.
           "content-security-policy":
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; " +
+            "connect-src 'self' blob:; img-src blob: data:",
           "x-content-type-options": "nosniff",
         });
         response.end(page);
@@ -126,6 +206,72 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
       },
     ],
   ]);
+
+  const avatar = options.avatar;
+  if (avatar) {
+    const javascript = "text/javascript; charset=utf-8";
+    routes.set("/avatar.js", ({ response }) =>
+      // Read on every request, like the page.
+      sendFile(response, avatar.scriptPath ?? DEFAULT_AVATAR_SCRIPT_PATH, javascript),
+    );
+    for (const [route, path] of resolveVendorFiles()) {
+      routes.set(route, ({ response }) => sendFile(response, path, javascript));
+    }
+    routes.set("/api/avatar/info", async ({ response }) => {
+      const model = await findAvatarModel(avatar.modelPaths);
+      sendJson(
+        response,
+        200,
+        model
+          ? {
+              available: true,
+              file: basename(model.path),
+              preferred: model.preferred,
+              // Changes whenever the file is replaced, so the page knows to load it again.
+              version: `${model.size}-${Math.round(model.mtimeMs)}`,
+            }
+          : { available: false, expected: avatar.modelPaths.map((path) => basename(path)) },
+      );
+    });
+    routes.set("/api/avatar/model", async ({ response }) => {
+      const model = await findAvatarModel(avatar.modelPaths);
+      if (!model) {
+        sendText(response, 404, "no avatar model");
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": "model/gltf-binary",
+        "content-length": model.size,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      const file = createReadStream(model.path, { end: model.size - 1 });
+      file.on("error", () => response.destroy());
+      file.pipe(response);
+    });
+    routes.set("/api/avatar/stream", ({ request, response }) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        connection: "keep-alive",
+      });
+      const write = (event: AvatarEvent): void => {
+        const { type, ...data } = event;
+        response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      write({ type: "speech", speaking: avatar.feed.speaking });
+      const unsubscribe = avatar.feed.subscribe(write);
+      const keepalive = setInterval(() => response.write(": keepalive\n\n"), SSE_KEEPALIVE_MS);
+      const close = (): void => {
+        unsubscribe();
+        clearInterval(keepalive);
+        streamClosers.delete(close);
+        response.end();
+      };
+      streamClosers.add(close);
+      request.once("close", close);
+    });
+  }
 
   const server = createServer((request, response) => {
     if (!isAllowedHostHeader(request.headers.host)) {

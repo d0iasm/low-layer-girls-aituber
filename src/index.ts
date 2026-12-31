@@ -1,5 +1,7 @@
 import "dotenv/config";
+import { dirname, resolve } from "node:path";
 import { loadConfig, redactConfigValues, type AppConfig } from "./config.js";
+import { AVATAR_PLACEHOLDER_FILE, createAvatarFeed } from "./avatarFeed.js";
 import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
 import { startDebugServer, type DebugServerHandle } from "./debugServer.js";
 import { startBot } from "./discord.js";
@@ -10,13 +12,23 @@ let loadedConfig: AppConfig | undefined;
 // Capture from the very first line so the debug view also shows startup logs.
 const debugLogStore = createDebugLogStore();
 installConsoleCapture(debugLogStore);
+const avatarFeed = createAvatarFeed();
 
 async function startDebugView(config: AppConfig): Promise<DebugServerHandle | undefined> {
   if (config.debugWebPort === 0) {
     return undefined;
   }
   try {
-    const server = await startDebugServer({ store: debugLogStore, port: config.debugWebPort });
+    const modelPath = resolve(config.avatarVrmPath);
+    const server = await startDebugServer({
+      store: debugLogStore,
+      port: config.debugWebPort,
+      avatar: {
+        feed: avatarFeed,
+        // The stand-in is used only until the real model file exists.
+        modelPaths: [modelPath, resolve(dirname(modelPath), AVATAR_PLACEHOLDER_FILE)],
+      },
+    });
     console.log(formatLogLine("BOT", `debug view listening on ${server.url} (this machine only)`));
     return server;
   } catch (error: unknown) {
@@ -31,7 +43,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   loadedConfig = config;
   const debugServer = await startDebugView(config);
-  const bot = await startBot(config);
+  const bot = await startBot(config, { avatarFeed });
 
   let exiting = false;
   const handleSignal = (signal: NodeJS.Signals): void => {

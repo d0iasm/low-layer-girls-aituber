@@ -5,6 +5,7 @@ import {
   joinVoiceChannel,
   type VoiceConnection,
 } from "@discordjs/voice";
+import { createMouthObserver, type AvatarFeed } from "./avatarFeed.js";
 import {
   ApplicationFlags,
   AttachmentBuilder,
@@ -295,7 +296,13 @@ export function loadSystemPrompt(characterPromptPath: string, replyPromptPath: s
   return `${character}\n\n${system}`;
 }
 
-export async function startBot(config: AppConfig): Promise<BotHandle> {
+export interface BotOptions {
+  /** Receives the mouth movement of each reply as it plays, for the avatar in the debug view. */
+  avatarFeed?: AvatarFeed;
+}
+
+export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
+  const avatarFeed = options.avatarFeed;
   let configuredLogChannel: GuildBasedChannel | null = null;
   let lastVoiceLogChannel: VoiceBasedChannel | null = null;
   let lastSendChannelId: string | null = null;
@@ -820,6 +827,17 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       waitForFloor: (signal) => floorDetector.waitForQuietFloor(signal),
       leadInMs: config.ttsLeadInMs,
       stopPlayback: () => playback.stop(),
+      ...(avatarFeed
+        ? {
+            observeSpeech: () =>
+              createMouthObserver({
+                feed: avatarFeed,
+                getPositionMs: () => playback.positionMs(),
+                // The avatar should open its mouth the same way at any playback volume.
+                gain: config.ttsVolumePercent > 0 ? 100 / config.ttsVolumePercent : 1,
+              }),
+          }
+        : {}),
       onStart: (text, synthesisMs) => {
         const silenceMs = floorDetector.getSilenceMs();
         floorDetector.setPlaying(true);

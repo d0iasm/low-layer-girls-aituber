@@ -46,7 +46,7 @@ npm run setup
 入力した秘密情報は画面に表示されず、Discord と Gemini の API で有効性を確認してから `.env`（権限 `0600`、Git 管理外）に保存されます。Application ID と Server ID は自動で設定されます。再実行すると、保存済みの値を残したまま一部だけ変更できます。手動で設定する場合は `.env.example` を `.env` にコピーして編集してください。
 
 - 必須: `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`GEMINI_API_KEY`（いずれもログ出力時は自動でマスクされます）
-- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_CHAT_CHANNEL_IDS`（投稿を参照するテキストチャットのチャンネル ID をカンマ区切りで指定。未設定時はサーバー内で Bot が見られるすべてのチャンネル）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Leda`）、`TTS_VOLUME_PERCENT`（合成音声の再生音量。既定 `60`、`100` で合成されたままの音量、`0`〜`200`）、`TTS_LEAD_IN_MS`（返答の前に流す無音の長さ。出だしが聞き手側で欠けるのを防ぐ。既定 `100`、`0` で無効）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`SHARE_DIR`（チャットに貼ってよいファイルを置くフォルダ。既定 `share`）、`DEBUG_VOICE`、`DEBUG_WEB_PORT`（デバッグ画面のポート。既定 `8787`、`0` で無効）
+- 任意: `AUTO_JOIN_VOICE`（既定 `true`）、`DISCORD_VOICE_CHANNEL_ID`（自動参加を 1 つの VC に絞る場合に指定。ログ出力時はマスクされます）、`DISCORD_CHAT_CHANNEL_IDS`（投稿を参照するテキストチャットのチャンネル ID をカンマ区切りで指定。未設定時はサーバー内で Bot が見られるすべてのチャンネル）、`DISCORD_LOG_CHANNEL_ID`（起動ログ投稿先のチャンネル ID。未設定時は参加中 VC のチャットへ投稿。ログ出力時はマスクされます）、`GEMINI_MODEL`（既定 `gemini-transcribe-1`）、`GEMINI_REPLY_MODEL`（既定 `gemini-3.5-flash-lite`）、`GEMINI_TTS_MODEL`（既定 `gemini-3.8-flash-lite-tts`）、`GEMINI_TTS_VOICE`（既定 `Leda`）、`TTS_VOLUME_PERCENT`（合成音声の再生音量。既定 `60`、`100` で合成されたままの音量、`0`〜`200`）、`TTS_LEAD_IN_MS`（返答の前に流す無音の長さ。出だしが聞き手側で欠けるのを防ぐ。既定 `100`、`0` で無効）、`GEMINI_LANGUAGE_CODES`（既定 `ja-JP`、自動検出は `auto`）、`SPEAKER_MAP`、`SILENCE_TIMEOUT_MS`（既定 `500`）、`REPLY_DEBOUNCE_MS`（既定 `250`）、`REPLY_MAX_WAIT_MS`（既定 `4000`）、`VOICE_QUIET_GAP_MS`（既定 `450`）、`VOICE_HOLD_MAX_MS`（既定 `4500`）、`VOICE_BARGE_IN_MS`（既定 `700`、`0` で無効）、`CHARACTER_PROMPT_PATH`（既定 `prompts/character.md`）、`REPLY_PROMPT_PATH`（既定 `prompts/system.md`）、`SHARE_DIR`（チャットに貼ってよいファイルを置くフォルダ。既定 `share`）、`DEBUG_VOICE`、`DEBUG_WEB_PORT`（デバッグ画面のポート。既定 `8787`、`0` で無効）、`AVATAR_VRM_PATH`（デバッグ画面に表示する VRM。既定 `avatar/noa.vrm`）
 
 ## 起動と確認
 
@@ -74,6 +74,7 @@ npm run dev
 - AI の名前・人格・口調・プロフィールは `prompts/character.md`、返答判断や出力形式のルールは `prompts/system.md` を編集して再起動すると反映されます。
 - 暗号化（DAVE）周りの詳細を見たい場合は `.env` に `DEBUG_VOICE=true` を設定してください。
 - Bot を動かしているマシンのブラウザで `http://localhost:8787/` を開くと、デバッグ画面でログをリアルタイムに確認できます（タグと文字列で絞り込み可能）。ログには会話内容が含まれるため `127.0.0.1` でのみ待ち受け、他のマシンからは開けません。表示されるのは Bot 起動以降の直近 2000 行で、それ以前は `journalctl` などを参照してください。
+- デバッグ画面には AI の 3D アバター（VRM）も表示されます。口は Discord に実際に流している音声の再生位置に合わせて動き、割り込まれて止まれば口も止まります。黙っている間もまばたきや小さな揺れを続けます。モデルは `avatar/noa.vrm`（`AVATAR_VRM_PATH` で変更可）で、ファイルを置き換えると再起動なしで読み直します。詳しくは [avatar/README.md](avatar/README.md) を参照してください。「口の遅れ」は Discord で声が聞こえるまでの遅れに口を合わせる調整です。`http://localhost:8787/?avatar=only` はアバターだけを透過背景で表示します（OBS などでの取り込み用）。
 
 ## コマンド
 
