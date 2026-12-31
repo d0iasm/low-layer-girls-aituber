@@ -107,13 +107,23 @@ const UNDER_DRAW = 0.62;
 const RISE_DRAW = 0.7;
 const RISE_REACH = [10, 90];
 // How far toward the body the end of such a sleeve is taken.
-const RISE_IN = 18;
+const RISE_IN = 30;
 // The headings of the upper arm between which that is done.
 const RISE = [1.15, 1.6];
 // How much of its height above the joint the corner of the body's shoulder loses under such an
 // arm, and how far from the middle of the body that corner begins.
 const CORNER_DRAW = 0.9;
 const CORNER_FROM = [68, 78];
+// The cloth between a raised arm and the side of the body, as on the sample avatars, where the
+// side runs from near the waist out to the lower edge of the sleeve (scripts/avatar2d/compare/
+// sides.mjs measures it). `from`: the headings of the upper arm between which it comes; `waist`
+// and `under`: how far below the shoulder joints the side stays where it is and where it meets
+// the sleeve of a level arm; `side` and `inner`: how far from the middle the side of the body
+// is, and where the body begins to be drawn out with it; `sleeve`: how far the lower edge of
+// the sleeve is from the line of the arm; `reach`: how far along the upper arm the side meets
+// it, for a level arm and for a raised one; `curve`: above 1, the side turns outward more the
+// nearer it is to the sleeve.
+const WEB = { from: [0.5, 1.45], waist: 165, under: 36, side: 86, inner: 30, sleeve: 10, reach: [0.68, 0.88], curve: 1.15, above: 45 };
 // A small gesture takes about a third of a second to form, like the head.
 const ARM_STIFFNESS = 7;
 // Raising a hand takes most of a second, so a large move goes on a softer spring; the forearm and
@@ -924,6 +934,20 @@ export class Avatar2DView {
 
     // How far each arm is above level (see `rise` below).
     const rises = this.arms.map((arm) => smooth(RISE[0], RISE[1], arm.angles[0]));
+    // How far the cloth under each arm is taken, out from the middle and down: from where the
+    // side of the body meets the sleeve of a level arm (`WEB.side` out, `WEB.under` below the
+    // shoulder joint) to a point on the lower edge of the sleeve as the arm is now.
+    const webs = this.arms.map((arm) => {
+      const raise = smooth(WEB.from[0], WEB.from[1], arm.angles[0]);
+      if (raise <= 0) return null;
+      const skin = this.skins.out;
+      const along = skin.upperLength * (WEB.reach[0] + (WEB.reach[1] - WEB.reach[0]) * smooth(Math.PI / 2, 2.25, arm.angles[0])) * this.upperSeen(arm);
+      const sin = Math.sin(arm.angles[0]);
+      const cos = Math.cos(arm.angles[0]);
+      const out = centerX - skin.shoulder[0] + along * sin - WEB.sleeve * cos;
+      const below = along * cos + WEB.sleeve * sin;
+      return [(out - WEB.side) * raise, (below - WEB.under) * raise];
+    });
     // The neck turns on its base as one piece.
     const neck = [NECK.x, NECK.y];
     const cosNeck = Math.cos(roll * NECK_SHARE);
@@ -947,6 +971,16 @@ export class Avatar2DView {
         // stand out beside the hood, so it is lowered toward the joint and stays under the sleeve.
         const rise = rises[x0 < centerX ? 0 : 1];
         if (rise > 0 && y0 < shoulderY) y += (shoulderY - y0) * CORNER_DRAW * rise * smooth(CORNER_FROM[0], CORNER_FROM[1], side);
+        // A raised arm takes the cloth under it along: the side of the body, from the waist up,
+        // goes out and up to the lower edge of the sleeve.
+        const web = webs[x0 < centerX ? 0 : 1];
+        if (web && y0 < WEB.waist + shoulderY) {
+          const down = Math.min(1, (WEB.waist + shoulderY - y0) / (WEB.waist - WEB.under));
+          // (above where it meets the sleeve, the body is under the arm and is left where it is)
+          const much = down ** WEB.curve * Math.max(0, (side - WEB.inner) / (WEB.side - WEB.inner)) * smooth(shoulderY + WEB.under - WEB.above, shoulderY + WEB.under, y0);
+          x += Math.sign(x0 - centerX) * web[0] * much;
+          y += web[1] * much;
+        }
         // the drawstrings swing under the collar
         if (side < 26 && y0 > NECK.y + 10) x += strings * smooth(NECK.y + 10, NECK.y + 90, y0) * (1 - smooth(NECK.y + 92, NECK.y + 104, y0)) * smooth(26, 16, side);
         place(positions, k, x, y, y0);
