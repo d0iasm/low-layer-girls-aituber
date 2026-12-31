@@ -357,6 +357,47 @@ test("attachVoiceLogger emits voiced utterances, skips silence, and splits at ma
   assert.equal(captured.length, 2);
 });
 
+test("attachVoiceLogger ends an utterance on quiet audio even while packets keep arriving", async () => {
+  const { receiver, speaking, streams } = createFakeReceiver();
+  const captured: CapturedUtterance[] = [];
+  const bytesPerFrame = OPUS_FRAME_SIZE * OPUS_CHANNELS * 2;
+  const handle = attachVoiceLogger(receiver, {
+    silenceTimeoutMs: 60,
+    resolveSpeakerName: () => "Aさん",
+    writeLine: () => {},
+    onUtterance: (utterance) => captured.push(utterance),
+  });
+  const silence = Buffer.from([0xf8, 0xff, 0xfe]);
+  speaking.emit("start", "u1");
+  const stream = streams.get("u1")!;
+  const sendSilence = async (count: number): Promise<void> => {
+    for (let i = 0; i < count; i += 1) {
+      stream.write(silence);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  await sendSilence(30);
+  for (const frame of encodeSilenceAndToneFrames(20)) {
+    stream.write(frame);
+  }
+  await sendSilence(30);
+  assert.equal(captured.length, 1);
+  assert.equal(stream.destroyed, false);
+  // Leading silence is trimmed to a short preroll.
+  assert.ok(captured[0]!.pcm48kMono.length <= bytesPerFrame * (20 + 10 + 30));
+  assert.ok(captured[0]!.endedAt.getTime() - captured[0]!.startedAt.getTime() < 60);
+
+  // The same open stream yields the next utterance too.
+  for (const frame of encodeSilenceAndToneFrames(20)) {
+    stream.write(frame);
+  }
+  stream.end();
+  await flushAsync();
+  assert.equal(captured.length, 2);
+  handle.stop();
+});
+
 test("downsample48kTo16kPcm16, encodeWavPcm16, and createGeminiTranscriber produce valid WAV interaction requests", async () => {
   const pcm48k = Buffer.alloc(6 * 2);
   const samples = [300, 600, 900, -300, -600, -900];

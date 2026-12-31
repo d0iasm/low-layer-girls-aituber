@@ -462,7 +462,8 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
               return;
             }
             const started = utterance.startedAt.toISOString().slice(11, 19);
-            log("TEXT", `${utterance.speaker} [${started}Z] ${text}`);
+            const delay = ((Date.now() - utterance.endedAt.getTime()) / 1000).toFixed(2);
+            log("TEXT", `${utterance.speaker} [${started}Z delay=${delay}s] ${text}`);
             if (isSubstantiveUtterance(text)) {
               speaker.cancelPending();
             }

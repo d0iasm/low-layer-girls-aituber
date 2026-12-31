@@ -11,6 +11,10 @@ const PCM_BYTES_PER_SECOND = OPUS_SAMPLE_RATE * OPUS_CHANNELS * BYTES_PER_SAMPLE
 const MAX_DECODE_ERRORS_PER_UTTERANCE = 10;
 const MIN_UTTERANCE_DURATION_SECONDS = 0.2;
 const MIN_UTTERANCE_PEAK = 0.01;
+// Frames quieter than this share of the utterance's loudest frame count as silence.
+const SILENCE_PEAK_RATIO = 0.05;
+// Audio kept from before the voice starts, so that its onset is not cut off.
+const PREROLL_PCM_BYTES = PCM_BYTES_PER_SECOND * 0.2;
 const DEFAULT_MAX_UTTERANCE_PCM_BYTES = PCM_BYTES_PER_SECOND * 30;
 
 export interface CapturedUtterance {
@@ -18,6 +22,7 @@ export interface CapturedUtterance {
   speaker: string;
   speakerName: string;
   startedAt: Date;
+  /** When the last voiced frame arrived. */
   endedAt: Date;
   durationSeconds: number;
   pcm48kMono: Buffer;
@@ -139,8 +144,18 @@ export function attachVoiceLogger(
     let segmentBytes = 0;
     let segmentPeak = 0;
     let segmentStartedAt = now();
+    let segmentVoicedAt = segmentStartedAt;
+    let voiceEndTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearVoiceEndTimer = (): void => {
+      if (voiceEndTimer !== null) {
+        clearTimeout(voiceEndTimer);
+        voiceEndTimer = null;
+      }
+    };
 
     const flushSegment = (): void => {
+      clearVoiceEndTimer();
       if (!onUtterance || segmentBytes === 0) {
         segmentChunks = [];
         segmentBytes = 0;
@@ -151,12 +166,12 @@ export function attachVoiceLogger(
       const bytes = segmentBytes;
       const capturedPeak = segmentPeak;
       const startedAt = segmentStartedAt;
-      const endedAt = now();
+      const endedAt = segmentVoicedAt;
 
       segmentChunks = [];
       segmentBytes = 0;
       segmentPeak = 0;
-      segmentStartedAt = endedAt;
+      segmentStartedAt = now();
 
       const durationSeconds = bytes / PCM_BYTES_PER_SECOND;
       if (durationSeconds < MIN_UTTERANCE_DURATION_SECONDS || capturedPeak < MIN_UTTERANCE_PEAK) {
@@ -173,6 +188,26 @@ export function attachVoiceLogger(
         pcm48kMono: Buffer.concat(chunks, bytes),
         peak: capturedPeak,
       });
+    };
+
+    // Clients may keep sending near-silent packets long after the speaker stops, which keeps the
+    // stream open. Detect the end of the voice from the audio itself instead of waiting for that.
+    const trackVoice = (framePeak: number): void => {
+      if (framePeak >= Math.max(MIN_UTTERANCE_PEAK, segmentPeak * SILENCE_PEAK_RATIO)) {
+        segmentVoicedAt = now();
+        if (segmentPeak < MIN_UTTERANCE_PEAK) {
+          segmentStartedAt = segmentVoicedAt;
+        }
+        clearVoiceEndTimer();
+        voiceEndTimer = setTimeout(flushSegment, options.silenceTimeoutMs);
+      }
+      segmentPeak = Math.max(segmentPeak, framePeak);
+    };
+
+    const trimPreroll = (): void => {
+      while (segmentChunks.length > 1 && segmentBytes - segmentChunks[0]!.length >= PREROLL_PCM_BYTES) {
+        segmentBytes -= segmentChunks.shift()!.length;
+      }
     };
 
     const handleDecodeError = (target: AudioDecoderLike, error: Error): void => {
@@ -215,10 +250,10 @@ export function attachVoiceLogger(
         if (onUtterance && pcm.length > 0) {
           segmentChunks.push(pcm);
           segmentBytes += pcm.length;
-          if (framePeak > segmentPeak) {
-            segmentPeak = framePeak;
-          }
-          if (segmentBytes >= maxUtterancePcmBytes) {
+          trackVoice(framePeak);
+          if (segmentPeak < MIN_UTTERANCE_PEAK) {
+            trimPreroll();
+          } else if (segmentBytes >= maxUtterancePcmBytes) {
             flushSegment();
           }
         }
@@ -263,6 +298,7 @@ export function attachVoiceLogger(
       if (!reason) {
         flushSegment();
       } else {
+        clearVoiceEndTimer();
         segmentChunks = [];
         segmentBytes = 0;
         segmentPeak = 0;
