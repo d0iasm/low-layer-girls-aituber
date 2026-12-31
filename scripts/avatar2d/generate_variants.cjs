@@ -2,7 +2,8 @@
 // Usage: node --env-file=.env scripts/avatar2d/generate_variants.cjs <folder with original.jpg> [names]
 // original.jpg is the front view of the character in a T-pose (cut from the three-view sheet).
 // draft.jpg is the same picture redrawn at 4K, and base.jpg is the draft with the colour of the
-// eyes corrected; every other picture is an edit of base.jpg (or of nohead.jpg) that changes one
+// eyes corrected; every other picture (stand.jpg, the figure standing at ease, among them) is an
+// edit of base.jpg (or of nohead.jpg) that changes one
 // thing and leaves the rest in place, so that build_assets.py can cut the parts by comparing
 // them. Names that are left out are all drawn, in the order they depend on each other. Look at
 // each result before building: the model sometimes moves the figure, and then that picture has to
@@ -40,6 +41,10 @@ const VARIANTS = {
     "base",
     "Edit this anime character illustration. Keep the face (eyes, eyebrows, nose, mouth, face outline, skin colour), the neck, the hoodie, hood, arms, hands, shorts, legs, colors, line art, framing and plain background exactly the same, pixel for pixel. Change ONLY this: remove all of her hair and the hair clip, as for a paper-doll parts sheet, leaving a clean bald head. Where the hair was, draw what it was hiding: the complete smooth rounded top and sides of the head in the same skin colour with a clean outline, the forehead, both ears, the sides of the neck, the complete hood and shoulders of the hoodie with their line art, and the plain background. Do not move or resize anything."
   ],
+  "stand": [
+    "base",
+    "Edit this anime character illustration (a T-pose front view for a rigged 2D puppet). Keep the head, face, hair, hair clip, neck, hood, drawstrings, chip emblem, the torso of the hoodie, the hem, shorts, legs, shoes, colors, flat cel shading, line art style, line weight, framing and plain background exactly the same, pixel for pixel, and do not move or resize the body. Change ONLY the arms: instead of the T-pose, both arms now hang down naturally and relaxed at her sides, symmetrically, as a person standing at ease. The upper arms come down from the shoulders close to the torso, the elbows are very slightly bent, and the relaxed hands hang beside the upper thighs at about the level of the shorts, with the backs of the hands toward the outside and the fingers together and loosely curled. Draw the shoulders of the oversized sky-blue hoodie naturally for this pose: soft dropped shoulders sloping down from the hood into the sleeves in one smooth outline, with a few natural folds, no sharp corners and no puffed-up shoulder. The loose sleeves hang with natural folds and end in the ribbed cuffs at the wrists. Leave a thin visible gap of background between each sleeve and the side of the torso from the elbow down. Where the outstretched arms were, draw the plain background. Both arms and hands are entirely inside the picture."
+  ],
   "noarms": [
     "nohead",
     "Edit this illustration of a headless anime character body (a paper-doll parts sheet). Keep the neck, hood, drawstrings, chip emblem, torso of the hoodie, hem, shorts, legs, shoes, colors, line art, framing and plain background exactly the same, pixel for pixel. Change ONLY this: remove both arms completely (both sleeves, cuffs and hands), cut off at the shoulder seams. Where the arms were, draw what they were hiding: the plain background, and the complete sides of the hoodie torso from the rounded shoulders down to the hem, with a clean continuous outline in the same line art. The shoulders end in smooth rounded caps in the same sky-blue. Do not move or resize anything."
@@ -72,7 +77,7 @@ async function draw(name) {
 (async () => {
   const wanted = (process.argv[3] ?? Object.keys(VARIANTS).join(",")).split(",");
   // each stage is drawn from the pictures of the one before
-  for (const stage of [["draft"], ["base"], ["blink", "happy", "nohead", "bald"], ["noarms", "legs"]]) {
+  for (const stage of [["draft"], ["base"], ["blink", "happy", "nohead", "bald", "stand"], ["noarms", "legs"]]) {
     await Promise.all(stage.filter((name) => wanted.includes(name)).map(draw));
   }
 })().catch((error) => {

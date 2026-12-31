@@ -4,8 +4,8 @@
 The source folder holds base.jpg (the front view in a T-pose on a plain background) and the
 variants drawn from it by generate_variants.cjs: blink.jpg, happy.jpg (eyes), nohead.jpg (the
 body without the head), bald.jpg (the head without hair), noarms.jpg (the headless body without
-arms) and legs.jpg (the legs without clothes over them). All are the same size and line up pixel
-for pixel.
+arms), legs.jpg (the legs without clothes over them) and stand.jpg (the same figure standing at
+ease, with the arms let down). All are the same size and line up pixel for pixel.
 
 Each part is written as its own picture, cut to its own box. meta.json says where each box is and
 where the joints are, in units of a 1024 x 1024 canvas; the pictures have more pixels than that.
@@ -236,8 +236,15 @@ leg_mask = open_(leg_mask, 1)
 save('legs', legs, soft(largest(leg_mask), 0, 0.5))
 clothes = open_(close(differs(noarms, legs, 24) & (ly < 580), 1.5), 1.5)
 body_mask = ndimage.binary_fill_holes(largest(cutout(noarms) & clothes))
-save('body', noarms, soft(body_mask, 0, 0.5))
 del legs
+# The standing picture: the arms hang, and the shoulders of the hoodie slope down into the sleeves.
+# The body without arms is drawn with shoulders that end in round caps; nothing of them may show
+# outside the outline the figure has when it stands, so the body is kept inside that outline
+# there (held-out arms cover the same place).
+stand = aligned('stand', (450, 330, 560, 500))
+standing = cutout(stand)
+body_mask &= standing | (ly > 340) | (side < 60)
+save('body', noarms, soft(body_mask, 0, 0.5))
 
 # The arms, as they are held out: everything beside the body at the height of the sleeves. The
 # root of a sleeve fades out over the shoulder, so that it covers the shoulder of the body
@@ -250,7 +257,16 @@ fade = np.clip((side - ROOT[0]) / (ROOT[1] - ROOT[0]), 0, 1)
 for name, half in (('armr', lx < CENTER), ('arml', lx > CENTER)):
     save(name, B, soft(largest(arm & half), 0, 0.5) * fade)
 
-# Joints, measured on the illustration. `armr` is the avatar's own right arm, on the left of the
+# The arms as they hang, from the standing picture: everything outside the seam where a sleeve
+# meets the body, which runs from beside the hood down to the cuff.
+SEAM = [(226, 74), (262, 77), (400, 87), (480, 92), (502, 92), (600, 92)]
+seam = np.interp(ly, [y for y, _ in SEAM], [x for _, x in SEAM])
+hanging = standing & (ly > 226) & (ly < 600) & (side > seam - 3)
+hanging &= ~ndimage.binary_dilation(hair | head, iterations=px(2))
+for name, half in (('armrd', lx < CENTER), ('armld', lx > CENTER)):
+    save(name, stand, soft(largest(hanging & half), 0, 0.5))
+
+# Joints, measured on the illustration, and how wide a sleeve is across the arm. `armr` is the avatar's own right arm, on the left of the
 # picture; the other arm is its mirror image about the centre line.
 meta['rig'] = {
     'center': CENTER,
@@ -260,7 +276,9 @@ meta['rig'] = {
     'chin': {'x': CENTER, 'y': 193, 'rx': 30, 'ry': 15, 'top': 180},
     'chest': {'x': CENTER, 'y': 285},
     'hem': 510,
-    'arm': {'shoulder': [430, 276], 'elbow': [312, 280], 'wrist': [192, 284], 'tip': [136, 287]},
+    'arm': {'shoulder': [430, 276], 'elbow': [312, 280], 'wrist': [192, 284], 'tip': [136, 287], 'width': 70},
+    # the same joints in the drawing of the arm as it hangs
+    'armDown': {'shoulder': [413, 264], 'elbow': [390, 385], 'wrist': [391, 508], 'tip': [391, 570], 'width': 54},
 }
 
 # How well the parts put together give back the original.
@@ -272,4 +290,13 @@ error = np.abs(result - B).max(2)
 if len(sys.argv) > 3:
     Image.fromarray(result.astype(np.uint8)).save(sys.argv[3], quality=92)
 print('assembled against the original: mean difference', round(float(error.mean()), 2), 'of 255,', round(float((error > 40).mean() * 100), 3), '% of pixels differ by more than 40')
+# The standing figure, which is what the avatar looks like at rest.
+if len(sys.argv) > 3:
+    result = np.broadcast_to(BG, B.shape).copy()
+    for name in ('legs', 'body', 'armrd', 'armld', 'face', 'hair'):
+        picture, alpha = whole[name]
+        result = result * (1 - alpha[..., None]) + picture * alpha[..., None]
+    Image.fromarray(result.astype(np.uint8)).save(sys.argv[3].replace('.jpg', '-standing.jpg'), quality=92)
+    error = np.abs(result - stand).max(2)
+    print('standing figure against its picture: mean difference', round(float(error.mean()), 2), 'of 255,', round(float((error > 40).mean() * 100), 3), '% of pixels differ by more than 40')
 json.dump(meta, open(f'{out}/meta.json', 'w'), indent=1)
