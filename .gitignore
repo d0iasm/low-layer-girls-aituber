@@ -12,6 +12,9 @@ share/*
 avatar/*
 !avatar/README.md
 !avatar/samples/
+!avatar/2d-src/
+!avatar/noa.vrm
+!avatar/placeholder.vrm
 memory/*
 !memory/README.md
 .state/

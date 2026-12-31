@@ -57,7 +57,8 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `web/debug/asmStream.js`: 同じ演出の表示側（Bot から届いた行を口の位置から飛ばし、アバターの後ろの板に行番号と色分け付きで積み重ね、実行結果を表示する。チェックボックスと言語の一覧は `POST /api/avatar/effects` で Bot の状態を変える）
 - `src/asmStream.test.ts`: 演出の状態・行の送出・指示の解析・切り替え用ルートのユニットテスト
 - `web/debug/avatarZoom.js`: アバターの拡大・縮小と移動（キャンバスを入れた枠の大きさと位置を変える。描画側は枠の大きさに追従するだけ）
-- `avatar/`: デバッグ画面に表示する VRM の置き場所（`noa.vrm`、なければ `placeholder.vrm`。中身は Git 管理外）
+- `avatar/`: デバッグ画面に表示する VRM の置き場所（`noa.vrm`、なければ `placeholder.vrm`）、2D アバターの元画像（`2d-src/`）、見本の VRM（`samples/`）。`state.json` は Git 管理外
+- `scripts/make_noa_vrm.py`: `avatar/noa.vrm` を作るスクリプト（numpy・Pillow が必要）
 - `scripts/setup-env.mjs`: 認証情報の対話入力・検証と `.env`（`0600`）への保存（依存パッケージなし、値は表示しない）
 - `prompts/character.md`: AI の名前・人格・口調・アバター方針などのキャラクター設定
 - `prompts/system.md`: AI の返答判断・出力形式プロンプト
