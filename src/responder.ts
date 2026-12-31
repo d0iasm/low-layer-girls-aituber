@@ -359,8 +359,11 @@ function formatConversationLog(
 
 const REPEAT_WINDOW_MS = 60_000;
 const REPEAT_SIMILARITY = 0.8;
-/** A cut-off reply of which this share was heard is not said again. */
-const HEARD_ENOUGH_RATIO = 0.6;
+/**
+ * A cut-off reply of which this share was heard is not said again: starting over a sentence
+ * that people heard a good part of sounds like repeating it.
+ */
+const HEARD_ENOUGH_RATIO = 0.35;
 
 function spokenCore(text: string): string {
   // Directives such as POSE_RIGHT_UP are not spoken, so they do not count.
