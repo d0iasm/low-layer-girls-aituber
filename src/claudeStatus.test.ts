@@ -144,7 +144,7 @@ test("the hook's touch records a sign of life without a title and never fails", 
   run(dir, "touch");
   const [task] = readClaudeTasks(dir, new Date());
   assert.equal(task!.title, null);
-  assert.match(formatClaudeStatus([task!], new Date()), /題名のない作業（作業場所 test-area）: 作業中/);
+  assert.equal(formatClaudeStatus([task!], new Date()), "（内容が書かれていない作業が 1 件動いている。中身は分からない）");
   run(dir, "start", "題名を付けた");
   run(dir, "touch");
   assert.equal(readClaudeTasks(dir, new Date())[0]!.title, "題名を付けた");
