@@ -705,7 +705,10 @@ test("createVoiceSpeaker starts playback before synthesis finishes and reports m
         received += (chunk as Buffer).length;
       }
     },
-    onStart: (text) => started.push(text),
+    onStart: (text, synthesisMs) => {
+      started.push(text);
+      assert.ok(synthesisMs >= 0);
+    },
     onError: (error) => errors.push(error),
   });
   speaker.speak("early");
@@ -722,8 +725,8 @@ test("createVoiceSpeaker starts playback before synthesis finishes and reports m
 test("ignorePaddingOnlyPackets drops padding-only RTP packets and passes the rest through", () => {
   const parsed: Buffer[] = [];
   const receiver = {
-    // Stands in for transport decryption: the payload follows the 12-byte header.
-    decrypt: (buffer: Buffer) => buffer.subarray(12),
+    // Stands in for transport decryption: the payload follows the clear-text header.
+    decrypt: (buffer: Buffer) => buffer.subarray((buffer[0]! & 0x10) !== 0 ? 16 : 12),
     parsePacket(buffer: Buffer): Buffer | null {
       parsed.push(buffer);
       return buffer;
@@ -737,6 +740,12 @@ test("ignorePaddingOnlyPackets drops padding-only RTP packets and passes the res
 
   assert.equal(parse(packet(0xa0, [0, 0, 3])), null);
   assert.equal(parsed.length, 0);
+  // One 4-byte extension word: with padding only, then with two bytes of audio.
+  const extension = [0xbe, 0xde, 0, 1, 1, 2, 3, 4];
+  assert.equal(parse(packet(0xb0, [...extension, 0, 0, 3])), null);
+  assert.equal(parsed.length, 0);
+  const extended = packet(0xb0, [...extension, 9, 9, 0, 0, 3]);
+  assert.equal(parse(extended), extended);
   const padded = packet(0xa0, [9, 9, 0, 2]);
   assert.equal(parse(padded), padded);
   const plain = packet(0x80, [9, 9, 9, 3]);

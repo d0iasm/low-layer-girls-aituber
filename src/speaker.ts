@@ -91,7 +91,8 @@ export interface VoiceSpeakerOptions {
   playPcm: (pcm48kStereo: Readable, signal: AbortSignal) => Promise<void>;
   waitForFloor?: (signal: AbortSignal) => Promise<boolean>;
   stopPlayback?: () => void;
-  onStart?: (text: string) => void;
+  /** `synthesisMs` is the time until enough audio was buffered to start. */
+  onStart?: (text: string, synthesisMs: number) => void;
   onPlaybackEnd?: (interrupted: boolean) => void;
   onDrop?: (text: string, reason: ReplyDropReason) => void;
   onIdle?: () => void;
@@ -294,9 +295,12 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
 
   const deliver = async (text: string, attempt: AbortController): Promise<void> => {
     const signal = AbortSignal.any([sessionAbort.signal, attempt.signal]);
+    const synthesisStartedAt = performance.now();
+    let synthesisMs = 0;
     const speech = bufferSpeech(options.synthesizer.synthesize(text, signal));
     try {
       const hasAudio = await speech.ready;
+      synthesisMs = performance.now() - synthesisStartedAt;
       if (!hasAudio && !signal.aborted) {
         return;
       }
@@ -329,7 +333,7 @@ export function createVoiceSpeaker(options: VoiceSpeakerOptions): VoiceSpeaker {
 
     phase = "playing";
     try {
-      options.onStart?.(text);
+      options.onStart?.(text, synthesisMs);
       await options.playPcm(speech.stream, signal);
     } catch (error: unknown) {
       if (!signal.aborted) {

@@ -378,6 +378,7 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
         }
       },
     });
+    let replyMs = 0;
     let notifySpeakerIdle = (): void => {};
     let recordSpokenReply = (_text: string): void => {};
     const speaker = createVoiceSpeaker({
@@ -385,13 +386,14 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
       waitForFloor: (signal) => floorDetector.waitForQuietFloor(signal),
       stopPlayback: () => playback.stop(),
-      onStart: (text) => {
+      onStart: (text, synthesisMs) => {
         const silenceMs = floorDetector.getSilenceMs();
         floorDetector.setPlaying(true);
         recordSpokenReply(text);
         log("REPLY", text);
-        const delay = silenceMs === null ? "n/a" : `${(silenceMs / 1000).toFixed(2)}s`;
-        log("SPEAK", `started delay=${delay}`);
+        const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)}s`;
+        const delay = silenceMs === null ? "n/a" : seconds(silenceMs);
+        log("SPEAK", `started delay=${delay} reply=${seconds(replyMs)} tts=${seconds(synthesisMs)}`);
       },
       onPlaybackEnd: () => {
         floorDetector.setPlaying(false);
@@ -416,7 +418,8 @@ export async function startBot(config: AppConfig): Promise<BotHandle> {
       isSpeakerBusy: () => speaker.isBusy(),
       getFloorSilenceMs: () => floorDetector.getSilenceMs(),
       quietGapMs: config.voiceQuietGapMs,
-      onReply: (reply) => {
+      onReply: (reply, generationMs) => {
+        replyMs = generationMs;
         speaker.speak(reply);
       },
       onSkip: () => {

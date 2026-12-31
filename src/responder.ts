@@ -51,7 +51,7 @@ export interface ConversationResponderOptions {
   isSpeakerBusy?: () => boolean;
   getFloorSilenceMs?: () => number | null;
   quietGapMs?: number;
-  onReply: (reply: string) => void;
+  onReply: (reply: string, generationMs: number) => void;
   onSkip?: () => void;
   onError: (error: unknown) => void;
   now?: () => Date;
@@ -230,6 +230,7 @@ export function createConversationResponder(
     lastEvaluatedSeq = evaluatedSeq;
     evaluating = true;
 
+    const generationStartedAt = performance.now();
     try {
       const reply = await options.generator.generate(prompt, abortController.signal);
       if (stopped || abortController.signal.aborted) {
@@ -246,7 +247,7 @@ export function createConversationResponder(
       if (superseded) {
         return;
       }
-      options.onReply(reply);
+      options.onReply(reply, performance.now() - generationStartedAt);
     } catch (error: unknown) {
       if (stopped || abortController.signal.aborted) {
         return;
