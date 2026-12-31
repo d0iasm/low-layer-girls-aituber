@@ -50,7 +50,7 @@
     .cx-block > h2 span { font-size: 12px; font-weight: 400; color: var(--muted); }
     .cx-group { padding: 6px 12px 2px; font-size: 12px; color: var(--muted); }
     .cx-head, .cx-block summary {
-      display: grid; grid-template-columns: minmax(0, 1fr) 8ch 13ch minmax(60px, 22%); gap: 10px;
+      display: grid; grid-template-columns: minmax(0, 1fr) 8ch 17ch minmax(60px, 22%); gap: 10px;
       align-items: center; padding: 3px 12px;
     }
     .cx-head { font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
