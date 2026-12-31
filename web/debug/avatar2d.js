@@ -86,6 +86,9 @@ const CUFF_BAND = 30;
 const ELBOW_FOLD = [-4, 28];
 // how far from the joint a sleeve that is bent far begins to narrow to the width of the joint
 const ELBOW_TAPER = 44;
+// How far to each side of the elbow the mesh of the held-out arm has closer columns, and how far
+// apart those are.
+const ELBOW_FINE = [70, 1];
 // the half width of a sleeve that is bent far at the joint, against its half width as drawn
 const ELBOW_WIDTH = 0.86;
 // how far toward the joint the edge on the inside of the bend runs (1 = all the way)
@@ -94,11 +97,23 @@ const CROOK_DEPTH = 0.7;
 // from the joint, against the half width of the sleeve there.
 const ELBOW_POINT = 1.18;
 // how sharp the corners of the elbow are (larger = sharper)
-const ELBOW_ROUND = 9;
+const ELBOW_ROUND = 3;
 // how much of the cloth above the joint of the shoulder is drawn in when the held-out arm hangs
 const SHOULDER_DRAW = 0.25;
 // and how much of the cloth under the arm
 const UNDER_DRAW = 0.62;
+// How much of the height above the joint the end of a raised sleeve loses where it meets the
+// body, and where along the arm from the shoulder that ends.
+const RISE_DRAW = 0.7;
+const RISE_REACH = [10, 90];
+// How far toward the body the end of such a sleeve is taken.
+const RISE_IN = 18;
+// The headings of the upper arm between which that is done.
+const RISE = [1.15, 1.6];
+// How much of its height above the joint the corner of the body's shoulder loses under such an
+// arm, and how far from the middle of the body that corner begins.
+const CORNER_DRAW = 0.9;
+const CORNER_FROM = [68, 78];
 // A small gesture takes about a third of a second to form, like the head.
 const ARM_STIFFNESS = 7;
 // Raising a hand takes most of a second, so a large move goes on a softer spring; the forearm and
@@ -184,7 +199,12 @@ export class Avatar2DView {
     this.faceKey = "";
     // jaw, width and roundness of the mouth, each with its speed
     this.mouth = { jaw: 0, width: 1, round: 0, speeds: [0, 0, 0], smile: 1, smileSpeed: 0 };
-    const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true });
+    // (WebGL 2 where there is one: it can give pictures of any size the smaller copies that keep
+    // a thin drawn line whole when a part is shown small or a sleeve is seen shorter)
+    const options = { alpha: true, premultipliedAlpha: true, antialias: true };
+    const second = canvas.getContext("webgl2", options);
+    const gl = second ?? canvas.getContext("webgl", options);
+    this.smaller = Boolean(second);
     if (!gl) throw new Error("WebGL を使えません。");
     this.gl = gl;
   }
@@ -234,7 +254,7 @@ export class Avatar2DView {
     gl.attachShader(program, compile(gl.VERTEX_SHADER,
       "attribute vec2 p;attribute vec2 t;attribute float o;varying vec2 v;varying float w;void main(){v=t;w=o;gl_Position=vec4(p,0.,1.);}"));
     gl.attachShader(program, compile(gl.FRAGMENT_SHADER,
-      "precision mediump float;varying vec2 v;varying float w;uniform sampler2D s;uniform float a;void main(){gl_FragColor=texture2D(s,v)*a*w;}"));
+      "precision mediump float;varying vec2 v;varying float w;uniform sampler2D s;uniform float a;void main(){gl_FragColor=texture2D(s,v,-1.0)*a*w;}"));
     gl.linkProgram(program);
     gl.useProgram(program);
     // (o is how much of a vertex is seen: 1 everywhere but where a part gives its own values)
@@ -249,7 +269,19 @@ export class Avatar2DView {
     this.positions = {};
     for (const name of LAYERS) {
       const box = this.meta.parts[name];
-      const nx = Math.max(2, Math.ceil(box.w / CELL[name]));
+      // The columns of the mesh are evenly spaced, but for the held-out drawings of the arms:
+      // there the columns round the elbow are closer, because the whole turn of the elbow is
+      // made within a short length of the sleeve, and with few columns across it the outline of
+      // the bent elbow would be seen as a few straight pieces.
+      const columns = [];
+      const held = ARM_DRAWINGS.find((entry) => entry[0] === name && entry[1] === "out");
+      const elbowAt = held ? (held[2] === 1 ? 2 * this.rig.center - this.skins.out.elbow[0] : this.skins.out.elbow[0]) : null;
+      for (let x = 0; x < box.w;) {
+        columns.push(x / box.w);
+        x += held && Math.abs(box.x + x - elbowAt) < ELBOW_FINE[0] ? ELBOW_FINE[1] : CELL[name];
+      }
+      columns.push(1);
+      const nx = columns.length - 1;
       const ny = Math.max(2, Math.ceil(box.h / CELL[name]));
       const count = (nx + 1) * (ny + 1);
       const rest = new Float32Array(count * 2);
@@ -258,9 +290,9 @@ export class Avatar2DView {
       for (let j = 0; j <= ny; j++) {
         for (let i = 0; i <= nx; i++) {
           const k = j * (nx + 1) + i;
-          rest[2 * k] = box.x + (box.w * i) / nx;
+          rest[2 * k] = box.x + box.w * columns[i];
           rest[2 * k + 1] = box.y + (box.h * j) / ny;
-          uv[2 * k] = i / nx;
+          uv[2 * k] = columns[i];
           uv[2 * k + 1] = j / ny;
           if (i < nx && j < ny) indices.push(k, k + 1, k + nx + 1, k + 1, k + nx + 2, k + nx + 1);
         }
@@ -279,6 +311,11 @@ export class Avatar2DView {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.images[name]);
+      // (not the face, whose picture is painted again as the mouth and the eyes move)
+      if (this.smaller && name !== "face") {
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      }
       this.positions[name] = positions;
       this.layers[name] = {
         rest, positions, texture, count: indices.length, indices,
@@ -885,6 +922,8 @@ export class Avatar2DView {
     this.strings.at += this.strings.speed * step;
     const strings = Math.max(-5, Math.min(5, (this.strings.at - carried) * 1.6));
 
+    // How far each arm is above level (see `rise` below).
+    const rises = this.arms.map((arm) => smooth(RISE[0], RISE[1], arm.angles[0]));
     // The neck turns on its base as one piece.
     const neck = [NECK.x, NECK.y];
     const cosNeck = Math.cos(roll * NECK_SHARE);
@@ -903,6 +942,11 @@ export class Avatar2DView {
         // a raised arm pulls its shoulder up
         const lift = lifts[x0 < centerX ? 0 : 1];
         if (lift > 0) y -= lift * smooth(26, 72, side) * (1 - smooth(shoulderY, shoulderY + 70, y0)) * smooth(NECK.y - 22, NECK.y + 8, y0);
+        // The body is drawn with the top of each shoulder level, out to where the sleeve begins,
+        // and without a line along it: under an arm that is level or raised, that corner would
+        // stand out beside the hood, so it is lowered toward the joint and stays under the sleeve.
+        const rise = rises[x0 < centerX ? 0 : 1];
+        if (rise > 0 && y0 < shoulderY) y += (shoulderY - y0) * CORNER_DRAW * rise * smooth(CORNER_FROM[0], CORNER_FROM[1], side);
         // the drawstrings swing under the collar
         if (side < 26 && y0 > NECK.y + 10) x += strings * smooth(NECK.y + 10, NECK.y + 90, y0) * (1 - smooth(NECK.y + 92, NECK.y + 104, y0)) * smooth(26, 16, side);
         place(positions, k, x, y, y0);
@@ -998,6 +1042,10 @@ export class Avatar2DView {
         // above the joint is drawn in toward it, so that the sleeve leaves the shoulder along
         // the slope of the shoulder, as on the sample avatars, and does not stand up from it.
         drop: kind === "out" ? smooth(1.45, 0.5, arm.angles[0]) : 0,
+        // How far the arm is above level. The drawing of the arm fades out where it meets the
+        // body; turned upward, the top of that end would come out above the shoulder beside the
+        // hood, so it is drawn in toward the joint and stays under the shoulder of the body.
+        rise: kind === "out" ? rises[i] : 0,
         downAxis: [sign * part.upperAxis[1], -part.upperAxis[0]],
         axis: [sign * part.foreAxis[0], part.foreAxis[1]],
         bendAxis: [sign * part.bendAxis[0], part.bendAxis[1]],
@@ -1010,6 +1058,15 @@ export class Avatar2DView {
         // (only an elbow bent past a right angle has the crease: before that, the sleeves of the
         // upper arm and the forearm meet in the crook and nothing is carried across)
         crease: smooth(1.3, 2.3, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper))),
+        // (the cloth in the crook is pressed in toward the joint from a smaller bend than that)
+        press: smooth(0.6, 1.6, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper))),
+        // How much of the cloth in the crook is let go unseen. A forearm bent outward lies over
+        // the outer half of the upper arm, which is lit differently in the drawing: its end
+        // there would be seen as a step of colour with no line, so it goes from a half bend.
+        // Bent inward, it lies over the side of the body and stays until the crease is made.
+        fade: arm.angles[1] - arm.angles[0] - (part.fore - part.upper) > 0
+          ? smooth(0.6, 1.6, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper)))
+          : smooth(1.3, 2.3, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper))),
         gather: smooth(0.3, 1.6, Math.abs(arm.angles[1] - arm.angles[0] - (part.fore - part.upper))),
         // the turn of the elbow that makes the arm straight
         straightTurn: -sign * (part.fore - part.upper),
@@ -1085,7 +1142,7 @@ export class Avatar2DView {
           // line bent across the sleeve.)
           const inside = (weights.elbowAcross[index] - set.joint.middle) * set.crook;
           if (inside > 0) {
-            const less = Math.min(inside, set.joint.half) * set.crook * CROOK_DEPTH * 4 * past * (1 - past) * set.crease;
+            const less = Math.min(inside, set.joint.half) * set.crook * CROOK_DEPTH * 4 * past * (1 - past) * set.press;
             x += set.acrossAxis[0] * less;
             y += set.acrossAxis[1] * less;
           }
@@ -1117,6 +1174,13 @@ export class Avatar2DView {
         x += (x - elbowNow[0]) * point;
         y += (y - elbowNow[1]) * point;
       }
+      // (whether the sleeve of the upper arm is behind this point: it is on the shoulder's side of
+      // the elbow and within the width of the sleeve there)
+      if (!straight && set.fade > 0) {
+        const back = -((x - elbowNow[0]) * upperAxis[0] + (y - elbowNow[1]) * upperAxis[1]);
+        const off = Math.abs((x - elbowNow[0]) * upperAxis[1] - (y - elbowNow[1]) * upperAxis[0]);
+        set.behind = smooth(2, 10, back) * (1 - smooth(set.joint.half * 0.6, set.joint.half * 0.85, off));
+      }
       if (set.drop > 0) {
         const above = -weights.shoulderAcross[index];
         const along = weights.shoulderAlong[index];
@@ -1133,6 +1197,19 @@ export class Avatar2DView {
           const less = -above * UNDER_DRAW * set.drop * smooth(-70, -20, along) * (1 - smooth(set.part.upperLength * 0.55, set.part.upperLength * 0.95, along));
           x -= set.downAxis[0] * less;
           y -= set.downAxis[1] * less;
+        }
+      }
+      if (set.rise > 0) {
+        // (and the end of the sleeve is taken in under the edge of the hood, so that the line
+        // along the top of the sleeve runs up to the hood and does not stop short of it)
+        const inward = RISE_IN * set.rise * (1 - smooth(RISE_REACH[0], RISE_REACH[1], weights.shoulderAlong[index]));
+        x -= upperAxis[0] * inward;
+        y -= upperAxis[1] * inward;
+        const above = -weights.shoulderAcross[index];
+        if (above > 0) {
+          const less = above * RISE_DRAW * set.rise * (1 - smooth(RISE_REACH[0], RISE_REACH[1], weights.shoulderAlong[index]));
+          x += set.downAxis[0] * less;
+          y += set.downAxis[1] * less;
         }
       }
       const upper = weights.shoulder[index];
@@ -1268,9 +1345,10 @@ export class Avatar2DView {
         // ends. (What is behind it there is the sleeve of the upper arm.)
         let shown = 1;
         const through = weights.elbow[index];
-        if (set.crease > 0 && through > 0 && through < 1) {
+        if (set.fade > 0 && through > 0 && through < 1) {
           const inside = (weights.elbowAcross[index] - set.joint.middle) * set.crook;
-          if (inside > 0) shown = 1 - set.crease * Math.min(1, 8 * through * (1 - through)) * smooth(set.joint.half * 0.3, set.joint.half * 0.6, inside);
+          // (before the crease is made, only where the upper arm is behind, so nothing is seen through)
+          if (inside > 0) shown = 1 - Math.max(set.crease, set.fade * set.behind) * Math.min(1, 8 * through * (1 - through)) * smooth(set.joint.half * 0.3, set.joint.half * 0.6, inside);
         }
         layer.seen[index] = shown;
         place(positions, k, x, y, shoulderY);
