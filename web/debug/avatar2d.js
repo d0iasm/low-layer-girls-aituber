@@ -89,10 +89,12 @@ const ELBOW_TAPER = 44;
 // the half width of a sleeve that is bent far at the joint, against its half width as drawn
 const ELBOW_WIDTH = 0.86;
 // how far toward the joint the edge on the inside of the bend runs (1 = all the way)
-const CROOK_DEPTH = 0.85;
+const CROOK_DEPTH = 0.7;
 // The corner of the elbow on the outside of the bend is cut off straight across at this distance
 // from the joint, against the half width of the sleeve there.
 const ELBOW_POINT = 1.18;
+// how sharp the corners of the elbow are (larger = sharper)
+const ELBOW_ROUND = 9;
 // how much of the cloth above the joint of the shoulder is drawn in when the held-out arm hangs
 const SHOULDER_DRAW = 0.25;
 // and how much of the cloth under the arm
@@ -230,12 +232,13 @@ export class Avatar2DView {
     };
     const program = gl.createProgram();
     gl.attachShader(program, compile(gl.VERTEX_SHADER,
-      "attribute vec2 p;attribute vec2 t;varying vec2 v;void main(){v=t;gl_Position=vec4(p,0.,1.);}"));
+      "attribute vec2 p;attribute vec2 t;attribute float o;varying vec2 v;varying float w;void main(){v=t;w=o;gl_Position=vec4(p,0.,1.);}"));
     gl.attachShader(program, compile(gl.FRAGMENT_SHADER,
-      "precision mediump float;varying vec2 v;uniform sampler2D s;uniform float a;void main(){gl_FragColor=texture2D(s,v)*a;}"));
+      "precision mediump float;varying vec2 v;varying float w;uniform sampler2D s;uniform float a;void main(){gl_FragColor=texture2D(s,v)*a*w;}"));
     gl.linkProgram(program);
     gl.useProgram(program);
-    this.attributes = { p: gl.getAttribLocation(program, "p"), t: gl.getAttribLocation(program, "t") };
+    // (o is how much of a vertex is seen: 1 everywhere but where a part gives its own values)
+    this.attributes = { p: gl.getAttribLocation(program, "p"), t: gl.getAttribLocation(program, "t"), o: gl.getAttribLocation(program, "o") };
     this.opacity = gl.getUniformLocation(program, "a");
     gl.enableVertexAttribArray(this.attributes.p);
     gl.enableVertexAttribArray(this.attributes.t);
@@ -356,6 +359,11 @@ export class Avatar2DView {
       layer.fold = [ELBOW_FOLD[0], Math.max(ELBOW_FOLD[1], layer.joint.half * 1.25)];
       layer.outline.weights = weigh(edge, layer.fold);
       layer.weights = weigh(layer.rest, layer.fold);
+      // how much of each vertex is seen (see the crease of the elbow in deform)
+      layer.seen = new Float32Array(layer.rest.length / 2).fill(1);
+      layer.seenBuffer = this.gl.createBuffer();
+      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, layer.seenBuffer);
+      this.gl.bufferData(this.gl.ARRAY_BUFFER, layer.seen, this.gl.DYNAMIC_DRAW);
       // The cells of the mesh are drawn in order from the shoulder to the hand, so that a forearm
       // or a hand that lies over the upper arm is seen in front of it.
       const cells = [];
@@ -1087,11 +1095,14 @@ export class Avatar2DView {
           // would lie far out, when the arm is folded, is cut off.)
           if (inside < 0) {
             const turned = past * set.bend;
-            const corner = Math.min(
+            // (the least of the three edges, taken softly, so that where two of them meet the
+            // outline turns in a small curve, as a drawn fold of cloth does, and not in a point)
+            const edges = [
               1 / Math.cos(Math.min(1.4, turned)),
               1 / Math.cos(Math.min(1.4, set.bend - turned)),
               ELBOW_POINT / Math.cos(Math.min(1.4, Math.abs(turned - set.bend / 2))),
-            );
+            ];
+            const corner = edges.reduce((sum, edge) => sum + edge ** -ELBOW_ROUND, 0) ** (-1 / ELBOW_ROUND);
             // (taken out from the joint once the cloth is turned, below)
             point = (corner - 1) * set.gather * smooth(0, set.joint.half * 0.3, -inside);
           }
@@ -1251,6 +1262,17 @@ export class Avatar2DView {
           x += dx;
           y += dy;
         }
+        // The crease in the crook of a far-bent elbow is the edge of the sleeve run in toward
+        // the joint; there the cloth is pressed so close that the line of the edge would be
+        // seen in pieces. It is let go thin and out toward the joint instead, as a drawn crease
+        // ends. (What is behind it there is the sleeve of the upper arm.)
+        let shown = 1;
+        const through = weights.elbow[index];
+        if (set.crease > 0 && through > 0 && through < 1) {
+          const inside = (weights.elbowAcross[index] - set.joint.middle) * set.crook;
+          if (inside > 0) shown = 1 - set.crease * Math.min(1, 8 * through * (1 - through)) * smooth(set.joint.half * 0.3, set.joint.half * 0.6, inside);
+        }
+        layer.seen[index] = shown;
         place(positions, k, x, y, shoulderY);
       }
     }
@@ -1273,6 +1295,15 @@ export class Avatar2DView {
       const opacity = layer.opacity ?? 1;
       if (opacity <= 0) continue;
       gl.uniform1f(this.opacity, opacity);
+      if (layer.seen) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, layer.seenBuffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, layer.seen);
+        gl.enableVertexAttribArray(this.attributes.o);
+        gl.vertexAttribPointer(this.attributes.o, 1, gl.FLOAT, false, 0, 0);
+      } else {
+        gl.disableVertexAttribArray(this.attributes.o);
+        gl.vertexAttrib1f(this.attributes.o, 1);
+      }
       gl.bindTexture(gl.TEXTURE_2D, layer.texture);
       gl.bindBuffer(gl.ARRAY_BUFFER, layer.uvBuffer);
       gl.vertexAttribPointer(this.attributes.t, 2, gl.FLOAT, false, 0, 0);
