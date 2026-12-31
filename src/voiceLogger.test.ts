@@ -1218,10 +1218,10 @@ test("createConversationResponder records where a reply was cut off and offers i
   assert.doesNotMatch(await say("それでね"), /言いかけて中断した発言/);
 
   responder.recordSpokenReply("アバターは青い髪がいいな。");
-  assert.equal(responder.recordInterruptedReply("アバターは青い髪がいいな。", 1200), "アバターは青");
+  assert.equal(responder.recordInterruptedReply("アバターは青い髪がいいな。", 800), "アバター");
   const offered = await say("ていうわけで候補を作らせたんですよ");
-  assert.match(offered, /あなた: アバターは青…（ここで割り込まれて中断した）/);
-  assert.match(offered, /約 1 秒前、あなたは「アバターは青い髪がいいな。」と言おうとして、「アバターは青」のあたりで割り込まれて/);
+  assert.match(offered, /あなた: アバター…（ここで割り込まれて中断した）/);
+  assert.match(offered, /約 1 秒前、あなたは「アバターは青い髪がいいな。」と言おうとして、「アバター」のあたりで割り込まれて/);
   // It stays on offer while Noa keeps quiet.
   assert.match(await say("どれにしようかな"), /言いかけて中断した発言/);
 
@@ -1308,7 +1308,7 @@ test("a reply is not said twice in a row, unless someone asks to hear it again",
   answer = "ループしててごめん、気をつけるね。";
   await say("ノア、同じことを繰り返してるよ");
   assert.equal(spoken.at(-1), "ループしててごめん、気をつけるね。");
-  assert.equal(responder.recordInterruptedReply("ループしててごめん、気をつけるね。", 1200), "ループしてて");
+  assert.equal(responder.recordInterruptedReply("ループしててごめん、気をつけるね。", 600), "ループ");
   responder.notifySpeakerIdle();
   await say("ごめん、かぶっちゃった、続けて");
   assert.equal(spoken.at(-1), "ループしててごめん、気をつけるね。");
