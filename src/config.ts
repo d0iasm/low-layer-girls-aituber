@@ -5,6 +5,7 @@ import {
   DEFAULT_REPLY_PROMPT_PATH,
 } from "./responder.js";
 import { DEFAULT_AVATAR_VRM_PATH } from "./avatarFeed.js";
+import { DEFAULT_CLAUDE_STATUS_DIR } from "./claudeStatus.js";
 import { DEFAULT_DEBUG_WEB_PORT } from "./debugServer.js";
 import { DEFAULT_SHARE_DIR } from "./fileShare.js";
 import {
@@ -48,6 +49,8 @@ export interface AppConfig {
   replyPromptPath: string;
   /** Folder whose files the AI may post to the chat. */
   shareDir: string;
+  /** Folder where the Claude sessions working on the project write what they are doing. */
+  claudeStatusDir: string;
   speakerMap: Map<string, string>;
   silenceTimeoutMs: number;
   debugVoice: boolean;
@@ -255,6 +258,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     replyPromptPath:
       replyPromptPath && replyPromptPath.length > 0 ? replyPromptPath : DEFAULT_REPLY_PROMPT_PATH,
     shareDir: env.SHARE_DIR?.trim() || DEFAULT_SHARE_DIR,
+    claudeStatusDir: env.CLAUDE_STATUS_DIR?.trim() || DEFAULT_CLAUDE_STATUS_DIR,
     speakerMap: parseSpeakerMap(env.SPEAKER_MAP),
     silenceTimeoutMs: parseBoundedInt(
       "SILENCE_TIMEOUT_MS",

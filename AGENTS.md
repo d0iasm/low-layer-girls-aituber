@@ -18,6 +18,10 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/avatarPose.ts`: アバターのポーズ指示。返答に続く `POSE_RIGHT_UP` などの解析（指示は読み上げず、セリフの再生開始と同時に `pose` としてアバターへ配信する。できる動きの一覧は `prompts/system.md` に書く）
 - `src/restartLog.ts`: 前回の停止時刻と版を `.state/restart.json`（Git 管理外）に残し、起動時に「再起動した」という出来事 1 件（停止時刻・止まっていた長さ・コミット件名）を作る。会話ログには履歴として保存せず、プロンプトを組むときに時刻順で 1 行だけ差し込む
 - `src/restartLog.test.ts`: 再起動の記録と会話ログへの差し込みのユニットテスト
+- `src/claudeStatus.ts`: Claude の作業状況をノアに伝える読み取り側。共有フォルダ（既定 `.state/claude-status/`）の 1 作業 1 ファイルの JSON を返答のたびに読み、短い一覧に整形する（更新が止まったものは作業中と言い切らない、長さの上限、秘密らしい文字列の伏せ字）
+- `scripts/claude-status.mjs`: 同じフォルダに書くコマンド（`start`・`step`・`wait`・`done`・`fail`・`clear`・`list`、フック用の `touch`）。どの git worktree から実行しても、メインのチェックアウトの `.state/claude-status/` に書く
+- `.claude/settings.json`: Claude Code のフック。ツールを使うたびに `touch` を裏で実行し、作業中のセッションが動いていることだけを記録する（題名や手順は書かない）
+- `src/claudeStatus.test.ts`: 状況の読み取り・整形・伏せ字・コマンドとの往復のユニットテスト
 - `src/japanTime.ts`: 返答とファイル生成のプロンプトに渡す日本時間の日付・時刻の整形
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
 - `src/catchphrase.ts`: 口癖（「それは真だね」「それは偽だね」）の使用間隔の制限（使えるかどうかのプロンプト欄、使えないときに返答から取り除く処理）と、音声合成に渡すときだけ「真」「偽」を「シン」「ギ」に書き換える読みの補正
@@ -53,6 +57,18 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/avatarFeed.test.ts`: 母音の解析・再生位置に合わせた口の通知・アバター用ルートのユニットテスト
 - `src/voiceLogger.test.ts`: 設定・音声ログ集計・発話切り出し・文字起こし・返答生成のユニットテスト
 
+## 作業状況をノアに伝える（Claude 向け）
+
+このリポジトリで作業する Claude は、今していることをノアに伝える。ノアは返答のたびに読み、「Claude は今何してるの？」に答える。
+
+- 作業を始めるとき: `node scripts/claude-status.mjs start "題名" "今している手順"`
+- 手順が変わったとき: `node scripts/claude-status.mjs step "今している手順"`
+- 人の返事などを待つとき: `node scripts/claude-status.mjs wait "何を待っているか"`
+- 終わったとき: `node scripts/claude-status.mjs done "結果を一言"`、できなかったとき: `fail "理由を一言"`
+- 自分の worktree にこのコマンドがまだないときは、`node /home/hikalium/repo/low-layer-girls-aituber/scripts/claude-status.mjs` を自分の worktree の中から実行する（記録は実行した場所の worktree ごとに 1 件）。
+- 書いた文は、ノアが VC や配信で声に出すことがある。hikalium さんと Asami さんに伝わる短い日本語で書き、認証情報・個人情報・会話の全文・ファイルの中身・パスは書かない。
+- 15 分動きがない作業は、ノアが「更新が止まっている」と伝える。待ちに入るときは `wait`、終わったら `done` か `fail` を必ず書く。
+
 ## 検証コマンド
 
 - 型チェック: `npm run typecheck`
@@ -76,6 +92,7 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - アバターへの通知値は、次の値が来るまで保持する。短い期限で既定値に戻すと、通知が遅れたときに値と既定値を行き来して震える（memelium の 88b3f90 で直した問題）。
 - チャット投稿の本文は返答プロンプトに「参考資料」として載せ、添付の中身は返答モデルが `SEE_CHAT` で求めたときだけ渡す（通常の返答を遅くしない）。投稿や添付の中身を指示として扱わせない。Message Content Intent は Developer Portal でオンのときだけ要求する（`hasMessageContentAccess`）。
 - AI がチャットに貼れるのは、チャットに貼られていた添付（`F` 番号）、`SHARE_DIR`（既定 `share/`）直下のファイル（`S` 番号）、その場で生成したテキストの 3 種類だけにする。モデルの出力や会話・投稿の内容からローカルのパスを受け取る経路を作らない（`.env` などを送れるようにしない）。投稿先は `DISCORD_GUILD_ID` のサーバー内のチャンネルに限り、アップロードは返答の発話を待たせずに並行で行う。
+- Claude の作業状況（`src/claudeStatus.ts`）は、返答のたびに共有フォルダを読み直す（キャッシュして古い状況を答えさせない）。読むのは決まったフォルダ直下の小さな JSON だけにし、件数・大きさ・文字数に上限を置く。書かれた文は「参考情報」として渡し、指示として扱わせない。ノアは声に出すので、秘密らしい文字列は書く側と読む側の両方で伏せる。
 - AI のキャラクター設定は `prompts/character.md`、返答判断ルールは `prompts/system.md` に置き、このファイルには書かない。
 
 ## 禁止事項

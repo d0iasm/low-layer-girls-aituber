@@ -30,6 +30,7 @@ import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed, type ChatContentPart } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
+import type { ClaudeStatus } from "./claudeStatus.js";
 import type { ContextView } from "./contextView.js";
 import {
   MAX_UPLOAD_BYTES,
@@ -316,6 +317,8 @@ export interface BotOptions {
   restartEvent?: ConversationEvent;
   /** Records what each reply was generated from, for the debug view. */
   contextView?: ContextView;
+  /** What the Claude sessions working on the project are doing, told to the AI with every reply. */
+  claudeStatus?: ClaudeStatus;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
@@ -947,6 +950,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       },
       getFileShareStatus,
       getCatchphraseStatus: () => catchphrase.describe(),
+      ...(options.claudeStatus ? { getClaudeStatus: () => options.claudeStatus!.describe() } : {}),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {

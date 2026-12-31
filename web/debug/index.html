@@ -193,6 +193,22 @@
   body:not([data-tab="context"]) #context-panel { display: none; }
   body[data-tab="context"] .toolbar, body[data-tab="context"] #log-pane,
   body[data-tab="context"] #side-toggle, body[data-tab="context"] #avatar-splitter { display: none; }
+  /* Claude のタブ: Claude が書いた作業状況（ノアに渡しているものと同じ）を全面に出す */
+  body:not([data-tab="claude"]) #claude-panel { display: none; }
+  body[data-tab="claude"] .toolbar, body[data-tab="claude"] #log-pane,
+  body[data-tab="claude"] #side-toggle, body[data-tab="claude"] #avatar-splitter { display: none; }
+  #claude-panel { flex: 1; overflow: auto; padding: 16px 20px; }
+  #claude-panel h2 { font-size: 14px; margin: 0 0 4px; }
+  #claude-panel p.note { margin: 0 0 12px; opacity: 0.7; font-size: 12px; }
+  #claude-tasks { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; max-width: 760px; }
+  #claude-tasks li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  #claude-tasks .state { display: inline-block; min-width: 4.5em; font-weight: 600; }
+  #claude-tasks li[data-state="done"] .state { color: #2a9d5c; }
+  #claude-tasks li[data-state="failed"] .state { color: #d24b4b; }
+  #claude-tasks li[data-stale] { opacity: 0.6; }
+  #claude-tasks .meta { font-size: 12px; opacity: 0.7; }
+  #claude-prompt { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 0; max-width: 760px; }
   /* ?avatar=only: nothing but the avatar on a transparent page, for capturing in OBS. */
   body[data-only] { background: transparent; }
   body[data-only] header, body[data-only] #avatar-bar, body[data-only] #avatar-tools { display: none; }
@@ -232,6 +248,7 @@
     <button role="tab" data-tab="log" aria-selected="true">ログ</button>
     <button role="tab" data-tab="avatar" aria-selected="false">アバター</button>
     <button role="tab" data-tab="context" aria-selected="false">コンテキスト</button>
+    <button role="tab" data-tab="claude" aria-selected="false">Claude</button>
   </nav>
   <label id="side-toggle"><input id="side-avatar" type="checkbox" checked>ログの横にアバター</label>
   <span id="status" data-state="connecting">接続中…</span>
@@ -301,6 +318,13 @@
   </aside>
   <!-- 最新の返答の生成でモデルに渡した内容（web/debug/contextView.js）。/context で単独のページとしても開ける -->
   <section id="context-panel" aria-label="コンテキスト"></section>
+  <section id="claude-panel" aria-label="Claude の作業状況">
+    <h2>Claude の作業状況</h2>
+    <p class="note">Claude が共有フォルダに書いた状況。ノアは返答のたびにこれを読む（3 秒ごとに更新）。</p>
+    <ul id="claude-tasks"></ul>
+    <h2>ノアに渡している文</h2>
+    <pre id="claude-prompt"></pre>
+  </section>
 </main>
 <script type="importmap">
 {"imports": {
@@ -324,7 +348,7 @@ try { sideAvatarEl.checked = localStorage.getItem(SIDE_AVATAR_KEY) !== "0"; } ca
 function selectTab(tab) {
   document.body.dataset.tab = tab;
   for (const button of tabButtons) button.setAttribute("aria-selected", String(button.dataset.tab === tab));
-  avatarPanel.hidden = tab === "context" || (tab === "log" && !sideAvatarEl.checked);
+  avatarPanel.hidden = tab === "context" || tab === "claude" || (tab === "log" && !sideAvatarEl.checked);
   splitterEl.hidden = avatarPanel.hidden;
 }
 
@@ -549,6 +573,47 @@ function connect() {
 }
 updateCount();
 connect();
+
+// The Claude tab: what the Claude sessions wrote, read by the bot from the shared folder.
+const claudeTasksEl = document.getElementById("claude-tasks");
+const claudePromptEl = document.getElementById("claude-prompt");
+const CLAUDE_STATE_LABELS = { working: "作業中", waiting: "待ち", done: "完了", failed: "失敗" };
+async function refreshClaudeStatus() {
+  if (document.body.dataset.tab !== "claude" || document.hidden) return;
+  try {
+    const response = await fetch("api/claude-status", { cache: "no-store" });
+    if (!response.ok) throw new Error(String(response.status));
+    const status = await response.json();
+    claudeTasksEl.replaceChildren(...status.tasks.map((task) => {
+      const item = document.createElement("li");
+      item.dataset.state = task.state;
+      if (task.stale) item.dataset.stale = "";
+      const state = document.createElement("span");
+      state.className = "state";
+      state.textContent = task.stale ? "更新なし" : CLAUDE_STATE_LABELS[task.state] || task.state;
+      const title = document.createElement("span");
+      title.textContent = task.title || `（題名なし: ${task.id}）`;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const time = (iso) => new Date(iso).toLocaleTimeString("ja-JP");
+      meta.textContent = `${task.step ? `${task.step} / ` : ""}${task.id} / 更新 ${time(task.updatedAt)} / 最後の動き ${time(task.activeAt)}`;
+      item.append(state, title, meta);
+      return item;
+    }));
+    if (status.tasks.length === 0) {
+      const none = document.createElement("li");
+      none.textContent = "書かれている作業はありません";
+      claudeTasksEl.append(none);
+    }
+    claudePromptEl.textContent = status.prompt;
+  } catch {
+    claudePromptEl.textContent = "読み込めませんでした（Bot が止まっているか、古い版です）";
+  }
+}
+setInterval(refreshClaudeStatus, 3000);
+for (const button of tabButtons) button.addEventListener("click", refreshClaudeStatus);
+document.addEventListener("visibilitychange", refreshClaudeStatus);
+refreshClaudeStatus();
 </script>
 </body>
 </html>

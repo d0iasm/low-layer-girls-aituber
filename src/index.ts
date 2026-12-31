@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { loadConfig, redactConfigValues, type AppConfig } from "./config.js";
 import { createAsmStream, type AsmStream } from "./asmStream.js";
 import { AVATAR_PLACEHOLDER_FILE, AVATAR_STATE_FILE, createAvatarFeed } from "./avatarFeed.js";
+import { createClaudeStatus, type ClaudeStatus } from "./claudeStatus.js";
 import { createContextView, type ContextView } from "./contextView.js";
 import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
 import { startDebugServer, type DebugServerHandle } from "./debugServer.js";
@@ -23,6 +24,7 @@ installConsoleCapture(debugLogStore);
 const avatarFeed = createAvatarFeed();
 let asmStream: AsmStream | undefined;
 let contextView: ContextView | undefined;
+let claudeStatus: ClaudeStatus | undefined;
 
 async function startDebugView(config: AppConfig): Promise<DebugServerHandle | undefined> {
   if (config.debugWebPort === 0) {
@@ -34,6 +36,7 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
       store: debugLogStore,
       port: config.debugWebPort,
       ...(contextView ? { context: contextView } : {}),
+      ...(claudeStatus ? { claudeStatus } : {}),
       avatar: {
         feed: avatarFeed,
         ...(asmStream ? { asm: asmStream } : {}),
@@ -54,6 +57,10 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
 async function main(): Promise<void> {
   const config = loadConfig();
   loadedConfig = config;
+  claudeStatus = createClaudeStatus({
+    dir: resolve(config.claudeStatusDir),
+    redact: (text) => redactConfigValues(text, config),
+  });
   // Without the debug view there is no avatar, and so no stage effect to tell the AI about.
   if (config.debugWebPort !== 0) {
     // Only the debug view reads it, so without the view nothing is recorded.
@@ -79,6 +86,7 @@ async function main(): Promise<void> {
     ...(asmStream ? { asmStream } : {}),
     restartEvent: { at: restartLog.event.at, text: restartText },
     ...(contextView ? { contextView } : {}),
+    claudeStatus,
   });
 
   let exiting = false;
