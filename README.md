@@ -100,6 +100,7 @@ npm run dev
 - `src/voiceReceiver.ts`: パディングのみ・DAVE 鍵交換前など、音声として読めない RTP パケットの除外
 - `src/transcriber.ts`: 16kHz WAV 変換と Gemini Interactions API による文字起こし
 - `src/responder.ts`: 直近履歴の時系列管理、デバウンス＋最大待ち時間制御、Gemini Interactions API による返答生成
+- `src/restartLog.ts`: 前回の停止時刻の記録（`.state/restart.json`）と、ノアに再起動を伝える出来事の作成
 - `src/japanTime.ts`: プロンプトに渡す日本時間の日付・時刻の整形
 - `src/voiceFloor.ts`: 20ms PCM 音量からのリアルタイム発話・隙間検出、バージイン判定
 - `src/bargeIn.ts`: 再生中に重なった声が発話か笑い声かの判定（進行中の発話の文字起こし）

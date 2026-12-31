@@ -26,6 +26,12 @@ export interface ConversationEntry {
   timestamp: Date;
 }
 
+/** Something that happened to the AI itself. Shown in the log at its time, but nobody said it. */
+export interface ConversationEvent {
+  at: Date;
+  text: string;
+}
+
 interface StoredEntry extends ConversationEntry {
   role: "user" | "ai";
   seq: number;
@@ -108,6 +114,8 @@ export interface ConversationResponderOptions {
   getStageStatus?: () => string;
   /** Whether the catchphrase may be used in the next reply, as a prompt section. */
   getCatchphraseStatus?: () => string;
+  /** The latest restart of the AI. It is not kept in the history, so it never piles up there. */
+  event?: ConversationEvent | undefined;
   /** Called just before `onReply` when the reply asks to switch the assembly code effect. */
   onStageRequest?: (request: { asm: boolean }) => void;
   onReply: (reply: string, generationMs: number) => void;
@@ -182,6 +190,29 @@ function formatEntryLine(entry: ConversationEntry): string {
   return `[${time}] ${entry.speakerName}: ${entry.text}`;
 }
 
+/** Merges the event into the log by time and says so when nothing from before it is left. */
+function formatConversationLog(
+  entries: readonly ConversationEntry[],
+  event: ConversationEvent | null | undefined,
+  now: Date,
+): string {
+  if (!event) {
+    return entries.map(formatEntryLine).join("\n");
+  }
+  const eventMs = event.at.getTime();
+  const earlier = entries.filter((entry) => entry.timestamp.getTime() < eventMs);
+  const later = entries.filter((entry) => entry.timestamp.getTime() >= eventMs);
+  const date = formatJapanDate(event.at);
+  const day = date === formatJapanDate(now) ? "" : `${date} `;
+  const gap =
+    earlier.length === 0 ? "。これより前の会話は、この会話ログには残っていない" : "";
+  return [
+    ...earlier.map(formatEntryLine),
+    `[${day}${formatJapanTime(event.at)}] （出来事）${event.text}${gap}`,
+    ...later.map(formatEntryLine),
+  ].join("\n");
+}
+
 export function isSubstantiveUtterance(text: string): boolean {
   const stripped = text.replace(/[\s、。,.!?！？「」『』()（）・…ー〜~]/g, "");
   return stripped.length >= 5;
@@ -202,6 +233,8 @@ export function formatConversationPrompt(
   stageStatus?: string,
   /** Whether the catchphrase may be used in this reply, when its use is limited. */
   catchphraseStatus?: string,
+  /** The latest restart of the AI, shown as one line of the log. */
+  event?: ConversationEvent | null,
 ): string {
   const floorStatus =
     floorSilenceMs === null
@@ -223,7 +256,7 @@ export function formatConversationPrompt(
           ]),
     ...(fileShareStatus === undefined ? [] : [`--- ファイルの投稿 ---\n${fileShareStatus}`]),
     ...(stageStatus === undefined ? [] : [`--- アバターの演出 ---\n${stageStatus}`]),
-    `--- 会話ログ ---\n${entries.map(formatEntryLine).join("\n")}`,
+    `--- 会話ログ ---\n${formatConversationLog(entries, event, now)}`,
     ...(unsaid
       ? [
           `--- 言いかけて中断した発言 ---\n約 ${Math.max(0, Math.round((now.getTime() - unsaid.interruptedAt.getTime()) / 1000))} 秒前、あなたは「${unsaid.fullText}」と言おうとして、${
@@ -368,6 +401,7 @@ export function createConversationResponder(
       options.getFileShareStatus?.(),
       options.getStageStatus?.(),
       options.getCatchphraseStatus?.(),
+      options.event,
     );
     lastEvaluatedSeq = evaluatedSeq;
     evaluating = true;

@@ -6,6 +6,12 @@ import { AVATAR_PLACEHOLDER_FILE, AVATAR_STATE_FILE, createAvatarFeed } from "./
 import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
 import { startDebugServer, type DebugServerHandle } from "./debugServer.js";
 import { startBot } from "./discord.js";
+import {
+  RESTART_STATE_FILE,
+  createGitHistory,
+  formatRestartEvent,
+  startRestartLog,
+} from "./restartLog.js";
 import { formatLogLine } from "./voiceLogger.js";
 
 let loadedConfig: AppConfig | undefined;
@@ -53,7 +59,21 @@ async function main(): Promise<void> {
     });
   }
   const debugServer = await startDebugView(config);
-  const bot = await startBot(config, { avatarFeed, ...(asmStream ? { asmStream } : {}) });
+  const restartLog = await startRestartLog({
+    statePath: resolve(RESTART_STATE_FILE),
+    git: createGitHistory(process.cwd()),
+    onError: (error) => {
+      const message = redactConfigValues(String(error), config);
+      console.log(formatLogLine("WARN", `restart time could not be saved: ${message}`));
+    },
+  });
+  const restartText = formatRestartEvent(restartLog.event);
+  console.log(formatLogLine("EVENT", redactConfigValues(restartText, config)));
+  const bot = await startBot(config, {
+    avatarFeed,
+    ...(asmStream ? { asmStream } : {}),
+    restartEvent: { at: restartLog.event.at, text: restartText },
+  });
 
   let exiting = false;
   const handleSignal = (signal: NodeJS.Signals): void => {
@@ -61,6 +81,7 @@ async function main(): Promise<void> {
       return;
     }
     exiting = true;
+    restartLog.stop();
     console.log(formatLogLine("BOT", `received ${signal}, shutting down`));
     void bot
       .shutdown()

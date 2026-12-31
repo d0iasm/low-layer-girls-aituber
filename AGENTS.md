@@ -16,6 +16,8 @@ Discord ボイスチャンネルで2人の人間と会話する AI を段階的�
 - `src/transcriber.ts`: 48kHz→16kHz PCM ダウンサンプリング、WAV 化、Gemini Interactions API 呼び出し
 - `src/responder.ts`: 直近会話履歴の時系列管理、デバウンス、割り込まれた返答の言い残し管理（履歴の訂正と 1 回だけの言い直し候補）、Gemini Interactions API による返答生成（`NO_REPLY` 対応、`SEE_CHAT` で添付を開いて答え直す 2 段階目）
 - `src/avatarPose.ts`: アバターのポーズ指示。返答に続く `POSE_RIGHT_UP` などの解析（指示は読み上げず、セリフの再生開始と同時に `pose` としてアバターへ配信する。できる動きの一覧は `prompts/system.md` に書く）
+- `src/restartLog.ts`: 前回の停止時刻と版を `.state/restart.json`（Git 管理外）に残し、起動時に「再起動した」という出来事 1 件（停止時刻・止まっていた長さ・コミット件名）を作る。会話ログには履歴として保存せず、プロンプトを組むときに時刻順で 1 行だけ差し込む
+- `src/restartLog.test.ts`: 再起動の記録と会話ログへの差し込みのユニットテスト
 - `src/japanTime.ts`: 返答とファイル生成のプロンプトに渡す日本時間の日付・時刻の整形
 - `src/voiceFloor.ts`: 20ms PCM 音量による有音バースト検出、再生前の静寂ギャップ待ち、再生中バージイン判定
 - `src/catchphrase.ts`: 口癖（「それは真だね」「それは偽だね」）の使用間隔の制限（使えるかどうかのプロンプト欄、使えないときに返答から取り除く処理）と、音声合成に渡すときだけ「真」「偽」を「シン」「ギ」に書き換える読みの補正

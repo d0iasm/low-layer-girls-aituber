@@ -42,6 +42,7 @@ import {
   createGeminiReplyGenerator,
   estimateSpokenText,
   isSubstantiveUtterance,
+  type ConversationEvent,
   parseAttachmentNotes,
   type ConversationResponder,
 } from "./responder.js";
@@ -309,6 +310,8 @@ export interface BotOptions {
   avatarFeed?: AvatarFeed;
   /** The assembly code effect of the avatar: the AI is told about it and may switch it. */
   asmStream?: AsmStream;
+  /** The restart that began this run, so that the AI knows about it. */
+  restartEvent?: ConversationEvent;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
@@ -898,6 +901,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
 
     const responder = createConversationResponder({
       generator: replyGenerator,
+      event: options.restartEvent,
       debounceMs: config.replyDebounceMs,
       maxWaitMs: config.replyMaxWaitMs,
       isSpeakerBusy: () => speaker.isBusy(),
