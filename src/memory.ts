@@ -16,7 +16,7 @@
  * the result has been written.
  */
 import { GoogleGenAI } from "@google/genai";
-import { appendFile, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatJapanDay, formatJapanTime } from "./japanTime.js";
 
@@ -840,6 +840,8 @@ export function createConversationMemory(options: ConversationMemoryOptions): Co
   return {
     async load(): Promise<void> {
       await mkdir(journalDir, { recursive: true, mode: 0o700 });
+      // The folder may have come from the checkout with the usual open mode.
+      await chmod(options.dir, 0o700).catch(() => {});
       const state = await readIfExists(statePath);
       if (state !== null) {
         try {
