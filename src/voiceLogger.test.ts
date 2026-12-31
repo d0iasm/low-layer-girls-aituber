@@ -7,7 +7,10 @@ import { createDiscordChatLogger, splitChatLogMessages } from "./chatLogger.js";
 import { loadConfig, parseLanguageCodes, parseSpeakerMap, redactConfigValues } from "./config.js";
 import { loadSystemPrompt, selectAutoJoinChannelId, type VoiceChannelCandidate } from "./discord.js";
 import {
+  asksToRepeat,
   createConversationResponder,
+  isBackchannel,
+  speechSimilarity,
   createGeminiReplyGenerator,
   estimateSpokenText,
   isSubstantiveUtterance,
@@ -598,13 +601,23 @@ test("createConversationResponder orders chronologically, highlights new utteran
   releaseCall("最初の返答");
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.deepEqual(followUpReplies, ["最初の返答"]);
+  // The backchannel belongs to what came before the reply: it is not answered again.
+  assert.equal(callCount, 1);
+
+  followUpResponder.addUtterance({
+    speakerName: "A",
+    text: "じゃあ次の話をしようか",
+    timestamp: new Date(),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(callCount, 2);
   assert.match(followUpPrompts[1]!, /あなた: 最初の返答/);
+  assert.match(followUpPrompts[1]!, /B: うん。[\s\S]*--- 最新の発話 ---\n.*じゃあ次の話をしようか$/);
 
   followUpResponder.addUtterance({
     speakerName: "B",
     text: "やっぱり話題を変えよう",
-    timestamp: new Date("2026-12-20T00:01:02.000Z"),
+    timestamp: new Date(),
   });
   releaseCall("捨てられる返答");
   await new Promise((resolve) => setTimeout(resolve, 35));
@@ -1228,5 +1241,81 @@ test("createConversationResponder records where a reply was cut off and offers i
   responder.recordInterruptedReply("ちょっと見てみるね。", 600, false);
   assert.doesNotMatch(await say("えっと"), /言いかけて中断した発言/);
 
+  responder.stop();
+});
+
+test("a reply is not said twice in a row, unless someone asks to hear it again", async () => {
+  assert.equal(speechSimilarity("両手とも振るね。", "両手とも振るね POSE_BOTH_WAVE"), 1);
+  assert.ok(speechSimilarity("ループしててごめん、気をつけるね。", "ループしててごめん、気を付けるね") >= 0.8);
+  assert.ok(speechSimilarity("両手とも振るね。", "両手で振ってみたよ。") < 0.5);
+  assert.ok(asksToRepeat("ごめん、もう一回言って"));
+  assert.ok(asksToRepeat("今なんて言ったの"));
+  assert.ok(!asksToRepeat("何回も同じこと言ってる"));
+  assert.ok(isBackchannel("おお。"));
+  assert.ok(!isBackchannel("ノア？"));
+  assert.ok(!isBackchannel("それは違うと思うよ"));
+
+  const spoken: string[] = [];
+  const repeats: string[] = [];
+  let answer = "両手とも振るね。 POSE_BOTH_WAVE";
+  let calls = 0;
+  const responder = createConversationResponder({
+    debounceMs: 5,
+    generator: {
+      async generate() {
+        calls += 1;
+        return answer;
+      },
+    },
+    onReply: (reply) => {
+      spoken.push(reply);
+      if (!/^[A-Z_ ]+$/.test(reply)) {
+        responder.recordSpokenReply(reply.replace(/ POSE_\w+$/, ""));
+      }
+    },
+    onRepeat: (reply) => repeats.push(reply),
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const say = async (text: string): Promise<void> => {
+    responder.addUtterance({ speakerName: "hikalium", text, timestamp: new Date() });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+
+  await say("ノア、両手を振ってみて");
+  assert.deepEqual(spoken, ["両手とも振るね。 POSE_BOTH_WAVE"]);
+  // Cut off after everything but the full stop was heard: it counts as said and is not kept to be said again.
+  assert.equal(responder.recordInterruptedReply("両手とも振るね。", 1500), "両手とも振るね");
+  responder.notifySpeakerIdle();
+
+  // The model says the same line again: the words are dropped, the pose is kept.
+  await say("え、両手で振ってほしい");
+  assert.deepEqual(spoken, ["両手とも振るね。 POSE_BOTH_WAVE", "POSE_BOTH_WAVE"]);
+  assert.deepEqual(repeats, ["両手とも振るね。 POSE_BOTH_WAVE"]);
+
+  // A word of agreement said under the reply is not answered at all.
+  const callsBefore = calls;
+  responder.addUtterance({ speakerName: "Asami", text: "おお。", timestamp: new Date(Date.now() - 1000) });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, callsBefore);
+
+  // Asked to say it again, the same line is allowed.
+  await say("ごめんノア、今なんて言ったの？もう一回言って");
+  assert.equal(spoken.at(-1), "両手とも振るね。 POSE_BOTH_WAVE");
+
+  // A reply of which only the start was heard may be said again in full.
+  answer = "ループしててごめん、気をつけるね。";
+  await say("ノア、同じことを繰り返してるよ");
+  assert.equal(spoken.at(-1), "ループしててごめん、気をつけるね。");
+  assert.equal(responder.recordInterruptedReply("ループしててごめん、気をつけるね。", 1200), "ループしてて");
+  responder.notifySpeakerIdle();
+  await say("ごめん、かぶっちゃった、続けて");
+  assert.equal(spoken.at(-1), "ループしててごめん、気をつけるね。");
+  // But not a third time.
+  responder.notifySpeakerIdle();
+  await say("うんうん、わかったよノア");
+  assert.equal(spoken.filter((line) => line === "ループしててごめん、気をつけるね。").length, 2);
+  assert.equal(repeats.at(-1), "ループしててごめん、気をつけるね。");
   responder.stop();
 });

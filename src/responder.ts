@@ -46,6 +46,8 @@ interface StoredEntry extends ConversationEntry {
   seq: number;
   /** The id of the entry in the long-term memory's journal, when there is one. */
   memoryId?: number;
+  /** A word of agreement said under a reply: it stays in the log but does not ask for an answer. */
+  passed?: boolean;
 }
 
 /** The part of the long-term memory the responder uses. Implemented by `ConversationMemory`. */
@@ -194,6 +196,8 @@ export interface ConversationResponderOptions {
   onBrowseEnd?: (task: string, outcome: BrowseOutcome | null) => void;
   onReply: (reply: string, generationMs: number) => void;
   onSkip?: () => void;
+  /** Called instead of `onReply` when the reply would have repeated what was just said. */
+  onRepeat?: (reply: string) => void;
   onError: (error: unknown) => void;
   /** How long a cut-off reply stays a candidate for being said again. */
   unsaidTtlMs?: number;
@@ -349,6 +353,54 @@ function formatConversationLog(
     `[${day}${formatJapanTime(event.at)}] （出来事）${event.text}${gap}`,
     ...later.map(formatLine),
   ].join("\n");
+}
+
+const REPEAT_WINDOW_MS = 60_000;
+const REPEAT_SIMILARITY = 0.8;
+/** A cut-off reply of which this share was heard is not said again. */
+const HEARD_ENOUGH_RATIO = 0.6;
+
+function spokenCore(text: string): string {
+  // Directives such as POSE_RIGHT_UP are not spoken, so they do not count.
+  return text.replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, "").replace(/[\s、。,.!?！？「」『』()（）・…ー〜~]/g, "");
+}
+
+/** How alike two spoken lines are, from 0 to 1, by the pairs of characters they share. */
+export function speechSimilarity(a: string, b: string): number {
+  const left = spokenCore(a);
+  const right = spokenCore(b);
+  if (left === "" || right === "") {
+    return 0;
+  }
+  if (left === right) {
+    return 1;
+  }
+  const pairs = (text: string): Map<string, number> => {
+    const counts = new Map<string, number>();
+    for (let index = 0; index < text.length - 1; index += 1) {
+      const pair = text.slice(index, index + 2);
+      counts.set(pair, (counts.get(pair) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const leftPairs = pairs(left);
+  const rightPairs = pairs(right);
+  let shared = 0;
+  for (const [pair, count] of leftPairs) {
+    shared += Math.min(count, rightPairs.get(pair) ?? 0);
+  }
+  const total = Math.max(1, left.length - 1) + Math.max(1, right.length - 1);
+  return (2 * shared) / total;
+}
+
+/** Whether someone asked to hear the last thing again. */
+export function asksToRepeat(text: string): boolean {
+  return /もう(?:一|1|１|いっ)(?:回|かい|度)|もういちど|もっかい|(?:なん|何)て(?:言|い)っ|聞こえな|聞き取れな|繰り返して|リピート/.test(text);
+}
+
+/** A word of agreement or surprise, as opposed to something said to the AI. */
+export function isBackchannel(text: string): boolean {
+  return !isSubstantiveUtterance(text) && !/ノア|のあ|[?？]/.test(text);
 }
 
 export function isSubstantiveUtterance(text: string): boolean {
@@ -615,6 +667,26 @@ export function createConversationResponder(
     options.onBrowseEnd?.(run.task, null);
   };
 
+  // What was lately heard from the AI, to keep it from saying the same thing twice in a row.
+  const recentSpeech: Array<{ text: string; atMs: number; full: string }> = [];
+  let lastReplyStartedMs: number | null = null;
+  let lastReplyEndedMs: number | null = null;
+  const replyHeardUntil = (): number | null => {
+    if (lastReplyStartedMs === null) {
+      return null;
+    }
+    return lastReplyEndedMs !== null && lastReplyEndedMs >= lastReplyStartedMs
+      ? lastReplyEndedMs
+      : now().getTime();
+  };
+  const repeatsRecentSpeech = (reply: string): boolean => {
+    const nowMs = now().getTime();
+    return recentSpeech.some(
+      (spoken) =>
+        nowMs - spoken.atMs <= REPEAT_WINDOW_MS && speechSimilarity(reply, spoken.text) >= REPEAT_SIMILARITY,
+    );
+  };
+
   const getUnsaid = (at: Date): UnsaidReply | null => {
     if (unsaid && at.getTime() - unsaid.interruptedAt.getTime() > unsaidTtlMs) {
       unsaid = null;
@@ -654,8 +726,23 @@ export function createConversationResponder(
       return;
     }
 
+    // "うん" or "おお" said before a reply had ended belongs to what came before it. Answering it
+    // after the reply makes the model say the reply again.
+    const heardUntil = replyHeardUntil();
+    if (heardUntil !== null) {
+      for (const entry of history) {
+        if (
+          entry.role === "user" &&
+          entry.seq > lastEvaluatedSeq &&
+          entry.timestamp.getTime() < heardUntil &&
+          isBackchannel(entry.text)
+        ) {
+          entry.passed = true;
+        }
+      }
+    }
     const newEntries = history.filter(
-      (entry) => entry.role === "user" && entry.seq > lastEvaluatedSeq,
+      (entry) => entry.role === "user" && entry.seq > lastEvaluatedSeq && !entry.passed,
     );
     pending = false;
     firstPendingAtMs = null;
@@ -825,6 +912,25 @@ export function createConversationResponder(
         fileRequest = options.getFileShareStatus && options.onFileRequest ? parsed.request : null;
         reply = parsed.speech ?? (fileRequest ? DEFAULT_POST_SPEECH : null);
       }
+      if (
+        reply !== null &&
+        !fileRequest &&
+        !stageRequest &&
+        repeatsRecentSpeech(reply) &&
+        !newEntries.some((entry) => asksToRepeat(entry.text))
+      ) {
+        // The model cannot be trusted to notice that it is saying the same thing again.
+        options.onRepeat?.(reply);
+        // What it asked the avatar to do still happens, without the words.
+        const directives = reply.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g);
+        if (directives && !isSuperseded()) {
+          turnStatus = "replied";
+          options.onReply(directives.join(" "), performance.now() - generationStartedAt);
+        } else {
+          turnStatus = "skipped";
+        }
+        return;
+      }
       if (reply === null) {
         turnStatus = "skipped";
         if (stopBrowse) {
@@ -916,6 +1022,11 @@ export function createConversationResponder(
           }
         }
       }
+      lastReplyStartedMs = now().getTime();
+      recentSpeech.push({ text, full: text, atMs: lastReplyStartedMs });
+      if (recentSpeech.length > 4) {
+        recentSpeech.shift();
+      }
       const memoryId = memory?.record({ role: "ai", speaker: MEMORY_AI_NAME, text, timestamp });
       insertChronologically(
         history,
@@ -938,6 +1049,16 @@ export function createConversationResponder(
       if (spokenText === text) {
         return null;
       }
+      const heardRatio = spokenCore(spokenText).length / Math.max(1, spokenCore(text).length);
+      const spoken = recentSpeech.findLast((candidate) => candidate.full === text);
+      if (heardRatio >= 1) {
+        // Only the full stop was lost: it was said.
+        return spokenText;
+      }
+      if (spoken && heardRatio < HEARD_ENOUGH_RATIO) {
+        // Too little was heard to count as said, so saying it again in full is not a repeat.
+        spoken.text = spokenText;
+      }
       const entry = history.findLast((candidate) => candidate.role === "ai" && candidate.text === text);
       if (entry) {
         entry.text =
@@ -949,7 +1070,7 @@ export function createConversationResponder(
         }
       }
       // A reply that was cut off twice is given up, so the same thing is not pushed again and again.
-      if (remember && !playingSecondAttempt) {
+      if (remember && !playingSecondAttempt && heardRatio < HEARD_ENOUGH_RATIO) {
         unsaid = { fullText: text, spokenText, interruptedAt: now() };
       }
       return spokenText;
@@ -957,6 +1078,9 @@ export function createConversationResponder(
     notifySpeakerIdle(): void {
       if (stopped) {
         return;
+      }
+      if (lastReplyStartedMs !== null && (lastReplyEndedMs === null || lastReplyEndedMs < lastReplyStartedMs)) {
+        lastReplyEndedMs = now().getTime();
       }
       scheduleNext();
     },
