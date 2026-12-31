@@ -8,8 +8,10 @@ import { fileURLToPath } from "node:url";
 import type { AsmStream } from "./asmStream.js";
 import { isCodeLanguage } from "./codePrograms.js";
 import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
+import type { ClaudeStatus } from "./claudeStatus.js";
 import type { ContextView } from "./contextView.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
+import type { BrowserMonitor } from "./webResearch.js";
 
 export const DEFAULT_DEBUG_WEB_PORT = 8787;
 /** The debug view shows conversation content, so it is only ever served on loopback. */
@@ -59,8 +61,12 @@ export interface DebugServerOptions {
   pagePath?: string;
   /** Adds the avatar panel's routes. */
   avatar?: DebugAvatarOptions;
+  /** Adds the browser panel's routes: what the AI's browser is doing and its last screenshot. */
+  browser?: BrowserMonitor;
   /** Adds the context tab's routes: what the models were given for the newest reply. */
   context?: ContextView;
+  /** Adds the Claude tab's route: what the Claude sessions working on the project are doing. */
+  claudeStatus?: ClaudeStatus;
   contextPagePath?: string;
   contextScriptPath?: string;
 }
@@ -293,6 +299,24 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
     ],
   ]);
 
+  const browser = options.browser;
+  routes.set("/api/browser/state", ({ response }) => {
+    sendJson(response, 200, browser ? { available: true, ...browser.snapshot() } : { available: false });
+  });
+  routes.set("/api/browser/screenshot", ({ response }) => {
+    const shot = browser?.screenshot();
+    if (!shot) {
+      sendText(response, 404, "no screenshot");
+      return;
+    }
+    response.writeHead(200, {
+      "content-type": "image/jpeg",
+      "content-length": shot.bytes.length,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    response.end(shot.bytes);
+  });
   const context = options.context;
   if (context) {
     // The context tab on a page of its own, for a separate browser tab or window.
@@ -337,6 +361,12 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
       streamClosers.add(close);
       request.once("close", close);
     });
+  }
+
+  const claudeStatus = options.claudeStatus;
+  if (claudeStatus) {
+    // Read from the shared folder when a page asks, like for a reply.
+    routes.set("/api/claude-status", ({ response }) => sendJson(response, 200, claudeStatus.snapshot()));
   }
 
   // The few things the page may change. Everything else is read-only.

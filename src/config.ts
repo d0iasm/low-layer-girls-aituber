@@ -5,8 +5,15 @@ import {
   DEFAULT_REPLY_PROMPT_PATH,
 } from "./responder.js";
 import { DEFAULT_AVATAR_VRM_PATH } from "./avatarFeed.js";
+import { DEFAULT_CLAUDE_STATUS_DIR } from "./claudeStatus.js";
 import { DEFAULT_DEBUG_WEB_PORT } from "./debugServer.js";
 import { DEFAULT_SHARE_DIR } from "./fileShare.js";
+import { findBrowserExecutable } from "./webBrowser.js";
+import {
+  DEFAULT_BROWSE_MAX_SECONDS,
+  DEFAULT_BROWSE_MAX_STEPS,
+  DEFAULT_BROWSER_SEARCH_URL,
+} from "./webResearch.js";
 import {
   DEFAULT_GEMINI_MEMORY_MODEL,
   DEFAULT_MEMORY_DIR,
@@ -54,6 +61,12 @@ export interface AppConfig {
   replyPromptPath: string;
   /** Folder whose files the AI may post to the chat. */
   shareDir: string;
+  /** The Chrome the AI reads web pages with; null when there is none or it is turned off. */
+  browserExecutablePath: string | null;
+  /** The search page, with `{query}` where the words go. */
+  browserSearchUrl: string;
+  browseMaxSteps: number;
+  browseMaxSeconds: number;
   /** Folder of the long-term memory: the journal of what was said and what was consolidated from it. */
   memoryDir: string;
   /** Size of the consolidated memory in the reply prompt, in characters; 0 turns the memory off. */
@@ -62,6 +75,8 @@ export interface AppConfig {
   memoryIdleSeconds: number;
   /** Model that consolidates the memory. */
   geminiMemoryModel: string;
+  /** Folder where the Claude sessions working on the project write what they are doing. */
+  claudeStatusDir: string;
   speakerMap: Map<string, string>;
   silenceTimeoutMs: number;
   debugVoice: boolean;
@@ -125,6 +140,23 @@ function parseBoundedInt(
   const value = Number(raw);
   if (!Number.isInteger(value) || value < min || value > max) {
     throw new Error(`Invalid ${name}. Expected an integer between ${min} and ${max}.`);
+  }
+  return value;
+}
+
+export function parseSearchUrl(raw: string | undefined): string {
+  const value = raw?.trim() ?? "";
+  if (value === "") {
+    return DEFAULT_BROWSER_SEARCH_URL;
+  }
+  let url: URL | null = null;
+  try {
+    url = new URL(value.replace("{query}", "x"));
+  } catch {
+    // Reported below.
+  }
+  if (!url || url.protocol !== "https:" || !value.includes("{query}")) {
+    throw new Error("Invalid BROWSER_SEARCH_URL. Expected an https URL that contains {query}.");
   }
   return value;
 }
@@ -269,6 +301,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     replyPromptPath:
       replyPromptPath && replyPromptPath.length > 0 ? replyPromptPath : DEFAULT_REPLY_PROMPT_PATH,
     shareDir: env.SHARE_DIR?.trim() || DEFAULT_SHARE_DIR,
+    browserExecutablePath: findBrowserExecutable(env.BROWSER_EXECUTABLE_PATH),
+    browserSearchUrl: parseSearchUrl(env.BROWSER_SEARCH_URL),
+    browseMaxSteps: parseBoundedInt(
+      "BROWSE_MAX_STEPS",
+      env.BROWSE_MAX_STEPS,
+      DEFAULT_BROWSE_MAX_STEPS,
+      1,
+      15,
+    ),
+    browseMaxSeconds: parseBoundedInt(
+      "BROWSE_MAX_SECONDS",
+      env.BROWSE_MAX_SECONDS,
+      DEFAULT_BROWSE_MAX_SECONDS,
+      10,
+      180,
+    ),
     memoryDir: env.MEMORY_DIR?.trim() || DEFAULT_MEMORY_DIR,
     memoryMaxChars: parseBoundedInt(
       "MEMORY_MAX_CHARS",
@@ -285,6 +333,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       3_600,
     ),
     geminiMemoryModel: env.GEMINI_MEMORY_MODEL?.trim() || DEFAULT_GEMINI_MEMORY_MODEL,
+    claudeStatusDir: env.CLAUDE_STATUS_DIR?.trim() || DEFAULT_CLAUDE_STATUS_DIR,
     speakerMap: parseSpeakerMap(env.SPEAKER_MAP),
     silenceTimeoutMs: parseBoundedInt(
       "SILENCE_TIMEOUT_MS",

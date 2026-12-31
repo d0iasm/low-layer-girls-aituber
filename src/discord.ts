@@ -30,6 +30,9 @@ import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed, type ChatContentPart } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
+import { createChromeLauncher } from "./webBrowser.js";
+import { BROWSE_AGENT_PROMPT, createWebResearcher, type BrowserMonitor } from "./webResearch.js";
+import type { ClaudeStatus } from "./claudeStatus.js";
 import type { ContextView } from "./contextView.js";
 import {
   MAX_UPLOAD_BYTES,
@@ -46,6 +49,7 @@ import {
   isSubstantiveUtterance,
   type ConversationEvent,
   parseAttachmentNotes,
+  type BrowseOutcome,
   type ConversationResponder,
 } from "./responder.js";
 import {
@@ -75,6 +79,10 @@ const CHAT_BACKFILL_MESSAGES = 10;
 const CHAT_BACKFILL_MAX_CHANNELS = 8;
 /** Spoken while attachments are being opened, so the pause does not look like being ignored. */
 const CHAT_LOOK_FILLER = "うーん、ちょっと見るね。";
+/** Spoken when the browser starts to look something up, which takes several seconds. */
+const BROWSE_FILLER = "ちょっと調べてみるね。";
+/** The name the screenshot of the browser is posted under. */
+const BROWSER_SHOT_NAME = "noa-browser.jpg";
 /** Spoken when a file the AI said it would post did not arrive. */
 const FILE_POST_FAILED_LINE = "ごめん、うまく貼れなかった。";
 /** The same file is not posted twice within this time, however often the model asks. */
@@ -91,6 +99,8 @@ const FILE_POST_PERMISSIONS = [
 export function formatFileShareStatus(
   target: { channelName: string; missing: readonly string[] } | null,
   shareFolderIndex: string | null,
+  /** The title of the page the browser showed last, when there is a screenshot of it. */
+  browserShotTitle: string | null = null,
 ): string {
   if (!target) {
     return "今は投稿できない（投稿先のチャンネルがない）。貼ってと頼まれたら、できないことをセリフで伝える。POST_FILE と WRITE_FILE は使えない。";
@@ -103,6 +113,11 @@ export function formatFileShareStatus(
     "- チャット投稿の添付をもう一度貼る: 「POST_FILE F3」（上の一覧にある F 番号）",
     `- 置いてあるファイルを貼る: 「POST_FILE S1」（置いてあるファイル: ${shareFolderIndex ?? "なし"}）`,
     "- 文章やコードをその場で書いて貼る: 「WRITE_FILE 名前.拡張子 何を書くかの説明」",
+    ...(browserShotTitle === null
+      ? []
+      : [
+          `- ブラウザで最後に開いたページの画面を貼る: 「POST_FILE B1」（今ある画面: 「${browserShotTitle}」。画面やスクショを貼ってと言われたときだけ。出典や内容を聞かれただけでは貼らない）`,
+        ]),
   ].join("\n");
 }
 const ATTACHMENT_NOTE_PROMPT = [
@@ -317,10 +332,14 @@ export interface BotOptions {
   avatarFeed?: AvatarFeed;
   /** The assembly code effect of the avatar: the AI is told about it and may switch it. */
   asmStream?: AsmStream;
+  /** Shows what the AI's browser is doing in the debug view, and keeps its last screenshot. */
+  browserMonitor?: BrowserMonitor;
   /** The restart that began this run, so that the AI knows about it. */
   restartEvent?: ConversationEvent;
   /** Records what each reply was generated from, for the debug view. */
   contextView?: ContextView;
+  /** What the Claude sessions working on the project are doing, told to the AI with every reply. */
+  claudeStatus?: ClaudeStatus;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
@@ -643,6 +662,35 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       chatFeed.loadAttachments(refs, signal),
   };
 
+  const browserMonitor = options.browserMonitor;
+  // The browsing model is given neither the conversation nor the settings. This also keeps a
+  // secret out of an address or a search when the reply model was talked into passing one on.
+  const containsSecret = (text: string): boolean => redactConfigValues(text, config) !== text;
+  const webResearcher =
+    config.browserExecutablePath === null
+      ? null
+      : createWebResearcher({
+          launcher: createChromeLauncher({
+            executablePath: config.browserExecutablePath,
+            onBlocked: (hostname, reason) => {
+              log("WEB", `blocked ${hostname} (${reason})`);
+            },
+          }),
+          generator: createGeminiReplyGenerator({
+            apiKey: config.geminiApiKey,
+            model: config.geminiReplyModel,
+            systemPrompt: BROWSE_AGENT_PROMPT,
+          }),
+          ...(browserMonitor ? { monitor: browserMonitor } : {}),
+          maxSteps: config.browseMaxSteps,
+          maxMs: config.browseMaxSeconds * 1000,
+          searchUrl: config.browserSearchUrl,
+          containsSecret,
+          log: (line) => {
+            log("WEB", line);
+          },
+        });
+
   const shareFolder = createShareFolder(config.shareDir);
   const fileWriter = createGeminiFileWriter({
     apiKey: config.geminiApiKey,
@@ -686,6 +734,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     return formatFileShareStatus(
       target ? { channelName: target.channel.name, missing: target.missing } : null,
       shareFolder.formatIndex(),
+      webResearcher ? (browserMonitor?.screenshot()?.title ?? null) : null,
     );
   };
 
@@ -705,6 +754,14 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     const files: ShareFile[] = [];
     if (request.kind === "post") {
       for (const ref of request.refs) {
+        if (ref.startsWith("B")) {
+          const shot = ref === "B1" ? browserMonitor?.screenshot() : null;
+          if (!shot) {
+            throw new Error("there is no browser screenshot");
+          }
+          files.push({ name: BROWSER_SHOT_NAME, bytes: shot.bytes });
+          continue;
+        }
         files.push(
           ref.startsWith("S") ? await shareFolder.read(ref) : await chatFeed.readAttachment(ref),
         );
@@ -978,6 +1035,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       getFileShareStatus,
       getCatchphraseStatus: () => catchphrase.describe(),
       ...(memory ? { memory } : {}),
+      ...(options.claudeStatus ? { getClaudeStatus: () => options.claudeStatus!.describe() } : {}),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {
@@ -999,6 +1057,23 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
                 changes.push(`${request.asm ? "on" : "off"}${changed ? "" : " (already)"}`);
               }
               log("STAGE", `code effect ${changes.join(", ")}`);
+            },
+          }
+        : {}),
+      ...(webResearcher
+        ? {
+            browser: webResearcher,
+            onBrowseStart: (task: string) => {
+              log("WEB", `looking up: ${task}`);
+              speaker.speak(BROWSE_FILLER);
+            },
+            onBrowseEnd: (_task: string, outcome: BrowseOutcome | null) => {
+              log(
+                "WEB",
+                outcome === null
+                  ? "called off"
+                  : `${outcome.ok ? "found" : "failed"}: ${outcome.summary}`,
+              );
             },
           }
         : {}),
@@ -1032,6 +1107,9 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       onSkip: () => {
         log("SKIP", "(no reply)");
       },
+      onRepeat: (reply) => {
+        log("SKIP", `(same as what was just said) ${reply}`);
+      },
       onError: (error) => {
         const message = error instanceof Error ? error.message : String(error);
         log("ERROR", `reply generation failed: ${message}`);
@@ -1040,7 +1118,11 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     notifySpeakerIdle = () => responder.notifySpeakerIdle();
     recordSpokenReply = (text) => responder.recordSpokenReply(text);
     recordInterruptedReply = (text, playedMs) =>
-      responder.recordInterruptedReply(text, playedMs, text !== CHAT_LOOK_FILLER);
+      responder.recordInterruptedReply(
+        text,
+        playedMs,
+        text !== CHAT_LOOK_FILLER && text !== BROWSE_FILLER,
+      );
 
     ignoreUnreadablePackets(connection.receiver);
     const logger = attachVoiceLogger(connection.receiver, {
@@ -1327,6 +1409,12 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       log(
         "FILE",
         `file posting: allowed in ${open} channel(s)${blocked.length === 0 ? "" : `, missing permission in ${blocked.join(" ")}`}`,
+      );
+      log(
+        "WEB",
+        config.browserExecutablePath === null
+          ? "browser: off (no Chrome found, or BROWSER_EXECUTABLE_PATH=off)"
+          : `browser: ${config.browserExecutablePath} (read-only, public addresses only)`,
       );
       void tryAutoJoin(guild, "auto-startup");
       void backfillChatPosts(guild);
