@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { AsmStream } from "./asmStream.js";
 import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
+import type { BrowserMonitor } from "./webResearch.js";
 
 export const DEFAULT_DEBUG_WEB_PORT = 8787;
 /** The debug view shows conversation content, so it is only ever served on loopback. */
@@ -48,6 +49,8 @@ export interface DebugServerOptions {
   pagePath?: string;
   /** Adds the avatar panel's routes. */
   avatar?: DebugAvatarOptions;
+  /** Adds the browser panel's routes: what the AI's browser is doing and its last screenshot. */
+  browser?: BrowserMonitor;
 }
 
 const require = createRequire(import.meta.url);
@@ -263,6 +266,25 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
       },
     ],
   ]);
+
+  const browser = options.browser;
+  routes.set("/api/browser/state", ({ response }) => {
+    sendJson(response, 200, browser ? { available: true, ...browser.snapshot() } : { available: false });
+  });
+  routes.set("/api/browser/screenshot", ({ response }) => {
+    const shot = browser?.screenshot();
+    if (!shot) {
+      sendText(response, 404, "no screenshot");
+      return;
+    }
+    response.writeHead(200, {
+      "content-type": "image/jpeg",
+      "content-length": shot.bytes.length,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    response.end(shot.bytes);
+  });
 
   // The few things the page may change. Everything else is read-only.
   const postRoutes = new Map<string, RouteHandler>();

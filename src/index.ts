@@ -7,6 +7,7 @@ import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
 import { startDebugServer, type DebugServerHandle } from "./debugServer.js";
 import { startBot } from "./discord.js";
 import { formatLogLine } from "./voiceLogger.js";
+import { createBrowserMonitor } from "./webResearch.js";
 
 let loadedConfig: AppConfig | undefined;
 
@@ -15,6 +16,7 @@ const debugLogStore = createDebugLogStore();
 installConsoleCapture(debugLogStore);
 const avatarFeed = createAvatarFeed();
 let asmStream: AsmStream | undefined;
+const browserMonitor = createBrowserMonitor();
 
 async function startDebugView(config: AppConfig): Promise<DebugServerHandle | undefined> {
   if (config.debugWebPort === 0) {
@@ -25,6 +27,7 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
     const server = await startDebugServer({
       store: debugLogStore,
       port: config.debugWebPort,
+      ...(config.browserExecutablePath === null ? {} : { browser: browserMonitor }),
       avatar: {
         feed: avatarFeed,
         ...(asmStream ? { asm: asmStream } : {}),
@@ -53,7 +56,7 @@ async function main(): Promise<void> {
     });
   }
   const debugServer = await startDebugView(config);
-  const bot = await startBot(config, { avatarFeed, ...(asmStream ? { asmStream } : {}) });
+  const bot = await startBot(config, { avatarFeed, browserMonitor, ...(asmStream ? { asmStream } : {}) });
 
   let exiting = false;
   const handleSignal = (signal: NodeJS.Signals): void => {

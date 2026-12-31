@@ -167,3 +167,37 @@ test("loadConfig reads DEBUG_WEB_PORT", () => {
   assert.equal(loadConfig({ ...REQUIRED_ENV, DEBUG_WEB_PORT: "9000" }).debugWebPort, 9000);
   assert.throws(() => loadConfig({ ...REQUIRED_ENV, DEBUG_WEB_PORT: "70000" }), /DEBUG_WEB_PORT/);
 });
+
+test("the browser panel's routes show the state and the last screenshot", async () => {
+  const { createBrowserMonitor } = await import("./webResearch.js");
+  const store = createDebugLogStore();
+  const without = await startDebugServer({ store, port: 0 });
+  try {
+    assert.deepEqual(JSON.parse((await get(without.port, "/api/browser/state")).body), { available: false });
+    assert.equal((await get(without.port, "/api/browser/screenshot")).status, 404);
+  } finally {
+    await without.close();
+  }
+  const monitor = createBrowserMonitor();
+  const server = await startDebugServer({ store, port: 0, browser: monitor });
+  try {
+    assert.equal((await get(server.port, "/api/browser/screenshot")).status, 404);
+    monitor.begin("RISC-V を調べる");
+    monitor.step("SEARCH RISC-V");
+    monitor.page({ url: "https://example.com/", title: "Example" }, Buffer.from("jpeg-bytes"));
+    const state = JSON.parse((await get(server.port, "/api/browser/state")).body);
+    assert.deepEqual(
+      [state.available, state.status, state.task, state.url, state.title, state.shot, state.steps.length],
+      [true, "working", "RISC-V を調べる", "https://example.com/", "Example", 1, 1],
+    );
+    const shot = await get(server.port, "/api/browser/screenshot?v=1");
+    assert.deepEqual([shot.status, shot.contentType, shot.body], [200, "image/jpeg", "jpeg-bytes"]);
+    monitor.end({ ok: true, summary: "分かった" });
+    const after = JSON.parse((await get(server.port, "/api/browser/state")).body);
+    assert.deepEqual([after.status, after.result], ["idle", { ok: true, summary: "分かった" }]);
+    // The panel is read-only: nothing can be sent to the browser from the page.
+    assert.equal((await get(server.port, "/api/browser/state", undefined, "POST")).status, 405);
+  } finally {
+    await server.close();
+  }
+});

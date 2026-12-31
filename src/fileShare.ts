@@ -1,7 +1,8 @@
 /**
  * Files the AI may post to the Discord text chat.
  *
- * There are exactly three sources, and none of them takes a path from the model:
+ * There are exactly four sources, and none of them takes a path from the model:
+ * - the screenshot of the page the AI's browser showed last (`B1`),
  * - an attachment that somebody already posted in the chat (`F3`),
  * - a file placed by hand in the share folder, picked by its number in the listing (`S2`),
  * - text the model writes on the spot (`WRITE_FILE name.ext description`).
@@ -45,7 +46,7 @@ export interface ParsedFileDirective {
 
 /** Parses `F3`, `S2` (any case) into the canonical ref. */
 export function normalizeShareRef(raw: string): string | null {
-  const match = /^([FS])(\d{1,6})$/i.exec(raw.trim());
+  const match = /^([FSB])(\d{1,6})$/i.exec(raw.trim());
   return match ? `${match[1]!.toUpperCase()}${Number(match[2])}` : null;
 }
 
@@ -86,7 +87,7 @@ export function parseFileDirective(reply: string): ParsedFileDirective {
 
   if (match[2]!.toUpperCase() === POST_FILE_TOKEN) {
     const refs: string[] = [];
-    for (const candidate of args.match(/\b[FS]\d{1,6}\b/gi) ?? []) {
+    for (const candidate of args.match(/\b[FSB]\d{1,6}\b/gi) ?? []) {
       const ref = normalizeShareRef(candidate);
       if (ref && !refs.includes(ref) && refs.length < MAX_FILES_PER_POST) {
         refs.push(ref);
