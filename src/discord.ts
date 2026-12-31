@@ -32,6 +32,7 @@ import { createDiscordChatLogger } from "./chatLogger.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
 import { createChromeLauncher } from "./webBrowser.js";
 import { BROWSE_AGENT_PROMPT, createWebResearcher, type BrowserMonitor } from "./webResearch.js";
+import type { ClaudeRequests } from "./claudeRequests.js";
 import type { ClaudeStatus } from "./claudeStatus.js";
 import type { ContextView } from "./contextView.js";
 import {
@@ -340,6 +341,8 @@ export interface BotOptions {
   contextView?: ContextView;
   /** What the Claude sessions working on the project are doing, told to the AI with every reply. */
   claudeStatus?: ClaudeStatus;
+  /** Requests the AI passes on to Claude for the people on the allow list. */
+  claudeRequests?: ClaudeRequests;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
@@ -1036,6 +1039,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       getCatchphraseStatus: () => catchphrase.describe(),
       ...(memory ? { memory } : {}),
       ...(options.claudeStatus ? { getClaudeStatus: () => options.claudeStatus!.describe() } : {}),
+      ...(options.claudeRequests ? { claudeRequests: options.claudeRequests } : {}),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {
@@ -1156,6 +1160,8 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
             }
             responder.addUtterance({
               speakerName: utterance.speakerName,
+              // Who may ask Claude for something is judged by this id, never by the name.
+              speakerId: utterance.userId,
               text,
               timestamp: utterance.startedAt,
             });
