@@ -29,6 +29,7 @@ import {
 import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed, type ChatContentPart } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
+import { COMMAND_STATE_FILE, registerWhenChanged } from "./commandRegistration.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
 import { createChromeLauncher } from "./webBrowser.js";
 import { BROWSE_AGENT_PROMPT, createWebResearcher, type BrowserMonitor } from "./webResearch.js";
@@ -267,10 +268,13 @@ async function registerGuildCommands(
   rest.on("rateLimited", ({ retryAfter, scope }) => {
     log("WARN", `command registration is rate limited (${scope}), retrying in ${(retryAfter / 1000).toFixed(1)}s`);
   });
-  await rest.put(Routes.applicationGuildCommands(config.discordClientId, config.discordGuildId), {
-    body: commandDefinitions,
+  const route = Routes.applicationGuildCommands(config.discordClientId, config.discordGuildId);
+  const registered = await registerWhenChanged({
+    statePath: COMMAND_STATE_FILE,
+    content: [route, commandDefinitions],
+    register: () => rest.put(route, { body: commandDefinitions }),
   });
-  log("BOT", "registered /join and /leave for configured guild");
+  log("BOT", `${registered ? "registered" : "kept"} /join and /leave for configured guild`);
 }
 
 /**
