@@ -19,7 +19,7 @@ const PARTS = ["legs", "body", "armrd", "armld", "armr", "arml", "face", "hair",
 // from back to front
 const LAYERS = ["legs", "body", "armrd", "armld", "armr", "arml", "face", "hair"];
 // The size of a cell of the mesh of each part, in the units of meta.json.
-const CELL = { legs: 16, body: 7, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4, hair: 4 };
+const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4, hair: 4 };
 // An arm has two drawings: `down`, as it hangs when the figure stands at ease, and `out`, held
 // out to the side. Both are turned to the same joints, so they lie on each other. The hanging one
 // is shown while the arm hangs, and the held-out one once the upper arm is raised or the elbow
@@ -107,11 +107,19 @@ const UNDER_DRAW = 0.62;
 const RISE_IN = 30;
 const RISE_REACH = [10, 90];
 // The headings of the upper arm between which that is done.
-const RISE = [1.15, 1.6];
+const RISE = [1.0, 1.15];
+// The mark on the chest (on the viewer's right), with one cell of the mesh round it: how far from
+// the middle of the body it is, how far below the joints of the shoulders, and over what distance
+// round it the cloth goes from moving with the mark to moving as cloth (`inner`: on the side of
+// the drawstring, which is close by and stays as it is). A printed mark keeps its shape: all of
+// it moves as its middle does when a raised arm lifts the shoulder beside it.
+const MARK = { side: [28, 61.5], below: [-2.5, 27.5], round: 6, inner: 2 };
 // How much of its height above the joint the corner of the body's shoulder loses under such an
 // arm, and how far from the middle of the body that corner begins.
 const CORNER_DRAW = 0.9;
 const CORNER_FROM = [62, 70];
+// (the headings between which it loses it: only once the end of the sleeve has come in over it)
+const CORNER_RISE = [1.15, 1.6];
 // The cloth between a raised arm and the side of the body, as on the sample avatars, where the
 // side runs from near the waist out to the lower edge of the sleeve (scripts/avatar2d/compare/
 // sides.mjs measures it). `from`: the headings of the upper arm between which it comes; `waist`
@@ -936,6 +944,7 @@ export class Avatar2DView {
 
     // How far each arm is above level (see `rise` below).
     const rises = this.arms.map((arm) => smooth(RISE[0], RISE[1], arm.angles[0]));
+    const corners = this.arms.map((arm) => smooth(CORNER_RISE[0], CORNER_RISE[1], arm.angles[0]));
     // How far the cloth under each arm is taken, out from the middle and down: from where the
     // side of the body meets the sleeve of a level arm (`WEB.side` out, `WEB.under` below the
     // shoulder joint) to a point on the lower edge of the sleeve as the arm is now.
@@ -967,11 +976,17 @@ export class Avatar2DView {
         x += (x0 - centerX) * 0.006 * breath * smooth(shoulderY - 40, shoulderY + 20, y0) * (1 - smooth(shoulderY + 20, rig.hem, y0));
         // a raised arm pulls its shoulder up
         const lift = lifts[x0 < centerX ? 0 : 1];
-        if (lift > 0) y -= lift * smooth(26, 72, side) * (1 - smooth(shoulderY, shoulderY + 70, y0)) * smooth(NECK.y - 22, NECK.y + 8, y0);
+        if (lift > 0) {
+          const lifted = (side, y0) => smooth(26, 72, side) * (1 - smooth(shoulderY, shoulderY + 70, y0)) * smooth(NECK.y - 22, NECK.y + 8, y0);
+          const below = y0 - shoulderY;
+          const onMark = x0 < centerX ? 0 : smooth(MARK.side[0] - MARK.inner, MARK.side[0], side) * (1 - smooth(MARK.side[1], MARK.side[1] + MARK.round, side)) * smooth(MARK.below[0] - MARK.round, MARK.below[0], below) * (1 - smooth(MARK.below[1], MARK.below[1] + MARK.round, below));
+          const own = lifted(side, y0);
+          y -= lift * (onMark > 0 ? own + (lifted((MARK.side[0] + MARK.side[1]) / 2, shoulderY + (MARK.below[0] + MARK.below[1]) / 2) - own) * onMark : own);
+        }
         // The body is drawn with the top of each shoulder level, out to where the sleeve begins,
         // and without a line along it: under an arm that is level or raised, that corner would
         // stand out beside the hood, so it is lowered toward the joint and stays under the sleeve.
-        const rise = rises[x0 < centerX ? 0 : 1];
+        const rise = corners[x0 < centerX ? 0 : 1];
         if (rise > 0 && y0 < shoulderY) y += (shoulderY - y0) * CORNER_DRAW * rise * smooth(CORNER_FROM[0], CORNER_FROM[1], side);
         // A raised arm takes the cloth under it along: the side of the body, from the waist up,
         // goes out and up to the lower edge of the sleeve.
@@ -1081,6 +1096,8 @@ export class Avatar2DView {
         // How near the arm is to level, or above it. The drawing of the arm fades out where it
         // meets the body, short of the hood: for such an arm that end is taken in toward the body.
         rise: kind === "out" ? rises[i] : 0,
+        // (the hanging drawing has the top of the shoulder in it, which goes up with the body's)
+        liftWhole: kind === "down",
         downAxis: [sign * part.upperAxis[1], -part.upperAxis[0]],
         axis: [sign * part.foreAxis[0], part.foreAxis[1]],
         bendAxis: [sign * part.bendAxis[0], part.bendAxis[1]],
@@ -1245,7 +1262,7 @@ export class Avatar2DView {
       const whole = upper * set.shoulderTurn;
       if (whole !== 0) [x, y] = turn(x, y, shoulder, Math.cos(whole), Math.sin(whole));
       x += set.move[0] * upper;
-      y += set.move[1] * upper - set.lift * smooth(-40, 10, weights.shoulderAlong[index]);
+      y += set.move[1] * upper - set.lift * (set.liftWhole ? 1 : smooth(-40, 10, weights.shoulderAlong[index]));
       return [x, y];
     };
     // Where the outline of a drawing of the arm is when the arm is held straight: for each point
