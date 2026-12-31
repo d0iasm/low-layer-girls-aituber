@@ -32,7 +32,7 @@ test("asm stream lets out more lines for a wider mouth, in order, and remembers 
   let time = new Date("2026-12-31T13:00:00Z");
   const stream = createAsmStream({ snippets, random: () => (pick++ % 2) / 2, now: () => time });
   assert.equal(stream.enabled, true);
-  assert.match(stream.describe(), /今はオン。最近はまだ何も流れていない/);
+  assert.match(stream.describe(), /今はオン。\*\* 最近はまだ何も流れていない/);
 
   // A closed or barely open mouth lets nothing out.
   assert.deepEqual(stream.advance(0, 1000), []);

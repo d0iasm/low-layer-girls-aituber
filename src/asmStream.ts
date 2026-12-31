@@ -169,9 +169,14 @@ export function createAsmStream(options: AsmStreamOptions = {}): AsmStream {
     },
     describe(at: Date = now()): string {
       const head =
-        "あなたのアバターには、あなたが話している間、口からアセンブリコードの文字が流れ出る演出がある。配信の画面で 2 人にも見えている。";
+        "あなたのアバターには、あなたが話している間、口からアセンブリコードの文字が流れ出る演出がある。配信の画面で 2 人にも見えている。あなた自身のことなので、「〜みたい」「〜らしい」と他人事にせず言い切る。";
       if (!enabled) {
-        return `${head}\n今はオフ（何も出ていない）。出してと頼まれたら、短いセリフのあとに ${ASM_ON_TOKEN} を続ける。`;
+        return [
+          head,
+          "**今はオフ。あなたの口からは今は何も出ていない。** 出ているか聞かれたら、今は止めていると答える。",
+          `出してと頼まれたら、短いセリフのあとに ${ASM_ON_TOKEN} を続ける。`,
+          "すでにオフなので、止めてと頼まれたときは指示を何も付けず、「もう止めてあるよ」とだけ伝える。",
+        ].join("\n");
       }
       const lately = recent.filter((entry) => at.getTime() - entry.at.getTime() <= RECENT_MS);
       const shown =
@@ -181,7 +186,13 @@ export function createAsmStream(options: AsmStreamOptions = {}): AsmStream {
               .reverse()
               .map((entry) => `- ${entry.snippet.lines.join(" / ")}（${entry.snippet.note}）`)
               .join("\n")}`;
-      return `${head}\n今はオン。${shown}\n止めてと頼まれたら、短いセリフのあとに ${ASM_OFF_TOKEN} を続ける。聞かれていないのにこの演出を話題にしない。`;
+      return [
+        head,
+        `**今はオン。** ${shown}`,
+        `止めてと頼まれたら、短いセリフのあとに ${ASM_OFF_TOKEN} を続ける。`,
+        "すでにオンなので、出してと頼まれたときは指示を何も付けず、「もう出てるよ」とだけ伝える。",
+        "聞かれていないのにこの演出を話題にしない。",
+      ].join("\n");
     },
   };
 }
