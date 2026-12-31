@@ -12,6 +12,7 @@
     --c-text: #1f7a4d; --c-reply: #7a3fc4; --c-speak: #1d6fb8; --c-warn: #a36200;
     --c-error: #c62f2f; --c-voice: #0f7f86; --c-dim: #8a929e; --c-bot: #4a5360;
     --stage-top: #dfe9f7; --stage-bottom: #f4f6fa;
+    --tok-string: #a8430a; --tok-number: #0b6e6e; --tok-keyword: #6a2fb5; --tok-label: #1f55b8;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -20,6 +21,7 @@
       --c-text: #5fd39a; --c-reply: #c39bf5; --c-speak: #6fb8f2; --c-warn: #e8b04b;
       --c-error: #ff7b7b; --c-voice: #55cdd4; --c-dim: #6f7885; --c-bot: #aab3c0;
       --stage-top: #232b3a; --stage-bottom: #181c23;
+      --tok-string: #f0a878; --tok-number: #6fd3cf; --tok-keyword: #c79bf5; --tok-label: #86b6ff;
     }
   }
   * { box-sizing: border-box; }
@@ -117,6 +119,35 @@
   }
   #avatar-bubble[data-state="done"] { opacity: 0.85; }
   #avatar-asm { position: absolute; inset: 0; pointer-events: none; }
+  /* 口から出たコードが積み重なる板（web/debug/asmStream.js）。アバターの後ろに置き、拡大や移動にはついていかない */
+  #avatar-code {
+    position: absolute; inset: 0; padding: 2.2cqw 2.6cqw 3cqw; overflow: hidden; pointer-events: none;
+    display: flex; flex-direction: column; color: var(--text); opacity: 0.62;
+    font: 500 clamp(9px, 2.05cqw, 17px)/1.38 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  }
+  #avatar-code[hidden] { display: none; }
+  /* 長くなったら上へ送る。題は残す */
+  #avatar-code [data-code-scroll] { flex: 1; min-height: 0; overflow: hidden; scroll-behavior: smooth; }
+  #avatar-code [data-code-head] { font-weight: 700; margin-bottom: 0.5em; white-space: pre-wrap; color: var(--muted); }
+  .code-row { display: flex; white-space: pre; }
+  .code-row[data-fresh] { animation: code-land 0.9s ease-out; }
+  @keyframes code-land { from { background: color-mix(in srgb, var(--accent) 45%, transparent); } to { background: transparent; } }
+  .code-number { flex: none; width: 2.4em; margin-right: 1em; text-align: right; color: var(--muted); opacity: 0.7; user-select: none; }
+  .code-text { flex: none; }
+  .tok-comment { color: var(--muted); font-style: italic; }
+  .tok-string { color: var(--tok-string); }
+  .tok-number { color: var(--tok-number); }
+  .tok-keyword { color: var(--tok-keyword); font-weight: 700; }
+  .tok-register { color: var(--tok-number); }
+  .tok-label { color: var(--tok-label); font-weight: 700; }
+  .tok-directive { color: var(--tok-label); }
+  #avatar-code [data-code-output] {
+    margin-top: 0.8em; padding: 0.5em 0.8em; width: max-content; max-width: 100%;
+    border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, var(--panel) 70%, transparent);
+  }
+  #avatar-code [data-code-output][hidden] { display: none; }
+  .code-output-title { color: var(--muted); font-weight: 700; }
+  .code-output-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .asm-line {
     position: absolute; white-space: pre; opacity: 0; will-change: transform, opacity;
     font: 700 clamp(11px, 2.9cqw, 24px)/1.2 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
@@ -223,10 +254,17 @@
   <aside id="avatar-panel" aria-label="アバター">
     <div id="avatar-stage">
       <!-- 拡大と移動（web/debug/avatarZoom.js）は、この枠の大きさと位置を変える -->
+      <div id="avatar-code" aria-hidden="true" hidden>
+        <div data-code-head></div>
+        <div data-code-scroll>
+          <div data-code-body></div>
+          <div data-code-output hidden></div>
+        </div>
+      </div>
       <div id="avatar-view">
         <canvas id="avatar-canvas"></canvas>
         <canvas id="avatar-canvas-2d"></canvas>
-        <!-- 口から流れ出るアセンブリコード（web/debug/asmStream.js）。ふきだしより奥に置く -->
+        <!-- 口から飛び出すコードの行（web/debug/asmStream.js）。ふきだしより奥に置く -->
         <div id="avatar-asm" aria-hidden="true"></div>
         <!-- 話している内容のふきだし（web/debug/speechBubble.js）。胸元に重ね、拡大や移動についていく -->
         <div id="avatar-bubble" hidden><div id="avatar-bubble-text"></div></div>
@@ -251,7 +289,13 @@
         <span id="avatar-delay-value"></span>
       </label>
       <label title="話している内容を、声に合わせてふきだしで表示します"><input id="avatar-bubble-toggle" type="checkbox" checked>ふきだし</label>
-      <label title="話している間、口からアセンブリコードが流れ出ます"><input id="avatar-asm-toggle" type="checkbox" checked>アセンブリ</label>
+      <label title="話している間、動くプログラムのソースコードが口から 1 行ずつ出て、背景に積み重なります"><input id="avatar-asm-toggle" type="checkbox" checked>コード</label>
+      <label title="口から出すプログラムの言語（ノアに声で頼んでも変わります）">言語
+        <select id="avatar-code-lang">
+          <option value="asm">アセンブリ</option><option value="c">C</option><option value="rust">Rust</option>
+          <option value="python">Python</option><option value="javascript">JavaScript</option>
+        </select>
+      </label>
       <button id="avatar-test" type="button">口のテスト</button>
     </div>
   </aside>
