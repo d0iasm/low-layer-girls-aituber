@@ -75,6 +75,27 @@ while dq:
     for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
         if 0 <= ny < H and 0 <= nx < W and near[ny, nx] and not seen[ny, nx]:
             seen[ny, nx] = True; dq.append((ny, nx))
+# Background also shows through gaps the flood cannot reach, such as between the hair and the
+# neck: enclosed patches of the background colour that are large enough not to be highlights.
+inner = (np.abs(B - bg).max(2) < 12) & ~seen
+done = np.zeros((H, W), bool)
+for sy, sx in zip(*np.nonzero(inner)):
+    if done[sy, sx]:
+        continue
+    patch = [(sy, sx)]
+    done[sy, sx] = True
+    i = 0
+    while i < len(patch):
+        y, x = patch[i]
+        i += 1
+        for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+            if 0 <= ny < H and 0 <= nx < W and inner[ny, nx] and not done[ny, nx]:
+                done[ny, nx] = True
+                patch.append((ny, nx))
+    if len(patch) >= 40:
+        print('enclosed background patch', len(patch), 'px at', patch[0][::-1])
+        for y, x in patch:
+            seen[y, x] = True
 alpha = Image.fromarray(((~seen) * 255).astype(np.uint8)).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(1.1))
 Image.fromarray(np.dstack([B, np.asarray(alpha)]).astype(np.uint8)).save(f'{out}/base.png')
 json.dump(meta, open(f'{out}/meta.json', 'w'), indent=1)
