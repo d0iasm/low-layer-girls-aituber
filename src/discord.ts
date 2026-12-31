@@ -6,6 +6,7 @@ import {
   type VoiceConnection,
 } from "@discordjs/voice";
 import { createMouthObserver, type AvatarFeed } from "./avatarFeed.js";
+import { parsePoseDirective, type AvatarPose } from "./avatarPose.js";
 import {
   ApplicationFlags,
   AttachmentBuilder,
@@ -828,6 +829,8 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     let notifySpeakerIdle = (): void => {};
     let recordSpokenReply = (_text: string): void => {};
     let recordInterruptedReply = (_text: string, _playedMs: number): string | null => null;
+    // Poses asked for with a reply, until that reply starts to play.
+    const replyPoses = new Map<string, AvatarPose>();
     const speaker = createVoiceSpeaker({
       synthesizer: speechSynthesizer,
       playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
@@ -836,16 +839,20 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       stopPlayback: () => playback.stop(),
       ...(avatarFeed
         ? {
-            observeSpeech: (text) =>
-              createMouthObserver({
+            observeSpeech: (text) => {
+              const pose = replyPoses.get(text);
+              replyPoses.delete(text);
+              return createMouthObserver({
                 feed: avatarFeed,
                 text,
+                ...(pose === undefined ? {} : { pose }),
                 leadInMs: config.ttsLeadInMs,
                 estimateSpokenText,
                 getPositionMs: () => playback.positionMs(),
                 // The avatar should open its mouth the same way at any playback volume.
                 gain: config.ttsVolumePercent > 0 ? 100 / config.ttsVolumePercent : 1,
-              }),
+              });
+            },
           }
         : {}),
       onStart: (text, synthesisMs) => {
@@ -908,7 +915,23 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       },
       onReply: (reply, generationMs) => {
         replyMs = generationMs;
-        speaker.speak(reply);
+        // A pose directive is never spoken, also when no avatar is shown.
+        const { reply: speech, pose } = parsePoseDirective(reply);
+        if (pose !== null) {
+          log("POSE", pose);
+        }
+        if (speech === "") {
+          // Nothing to say: the avatar moves at once.
+          if (pose !== null) {
+            avatarFeed?.publish({ type: "pose", pose });
+          }
+          return;
+        }
+        if (pose !== null) {
+          replyPoses.clear();
+          replyPoses.set(speech, pose);
+        }
+        speaker.speak(speech);
       },
       onSkip: () => {
         log("SKIP", "(no reply)");

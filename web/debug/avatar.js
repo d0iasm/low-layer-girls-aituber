@@ -716,6 +716,12 @@ function connect() {
     const { chars } = JSON.parse(event.data);
     setTimeout(() => { if (!testing) bubble.progress(chars); }, delayMs);
   });
+  source.addEventListener("pose", (event) => {
+    if (testing) return;
+    const { pose } = JSON.parse(event.data);
+    // with the voice, like the mouth
+    setTimeout(() => view2d?.setPose(pose), delayMs);
+  });
   source.addEventListener("mouth", (event) => {
     if (testing) return;
     const { open, vowels } = JSON.parse(event.data);

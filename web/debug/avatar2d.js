@@ -59,6 +59,21 @@ const ARM = { shoulder: [352, 300], elbow: [334, 458], wrist: [283, 610] };
 const ARM_REACH = { shoulder: 0.14, elbow: 0.55, wrist: 0.22 };
 // A gesture takes about a third of a second to form, like the head.
 const ARM_STIFFNESS = 8;
+// Poses asked for by name. The angles are those of the avatar's own right arm (the picture's
+// left): the shoulder lifts the arm away from the body and the elbow carries the forearm up.
+// Raising an arm overhead takes most of a second, so a pose moves on a softer spring.
+const POSE_STIFFNESS = 5.5;
+const ARM_POSES = {
+  up: { shoulder: 1.75, elbow: 1.24, wrist: 0, seconds: 10 },
+  // waving: the upper arm out to the side, the forearm swinging on the elbow
+  wave: { shoulder: 1.2, elbow: 1.55, wrist: 0, swing: 0.3, rate: 2.6, seconds: 4.5 },
+};
+// Which arms a pose moves; the first arm is the avatar's own right.
+const POSES = {
+  RIGHT_UP: ["up", null], LEFT_UP: [null, "up"], BOTH_UP: ["up", "up"],
+  RIGHT_WAVE: ["wave", null], LEFT_WAVE: [null, "wave"], BOTH_WAVE: ["wave", "wave"],
+  DOWN: ["down", "down"],
+};
 // How fast the corners of the mouth move between the smile and the neutral line.
 const SMILE_STIFFNESS = 10;
 const CHIN = { x: 447, y: 224, rx: 46, ry: 26, top: 200 };
@@ -93,7 +108,11 @@ export class Avatar2DView {
     // yaw, pitch and roll of the head, each with its speed
     this.head = { angles: [0, 0, 0], speeds: [0, 0, 0] };
     // how far each arm is into a gesture (0 = hanging), with its speed, and what it is heading for
-    this.arms = [0, 1].map(() => ({ value: 0, speed: 0, target: 0, until: 0, lift: 0.6, phase: Math.random() * 6.28 }));
+    this.arms = [0, 1].map(() => ({
+      value: 0, speed: 0, target: 0, until: 0, lift: 0.6, phase: Math.random() * 6.28,
+      // shoulder, elbow and wrist angles with their speeds, and the pose being held
+      angles: [0, 0, 0], speeds: [0, 0, 0], pose: null, poseUntil: 0, poseSince: 0,
+    }));
     this.clock = 0;
     this.hair = 0;
     this.hairSpeed = 0;
@@ -208,12 +227,33 @@ export class Avatar2DView {
     }
   }
 
-  /** Gestures while talking: now and then an arm leaves the side and the forearm comes forward. */
+  /**
+   * Takes a pose by name (see POSES): an arm goes up or waves and comes down by itself after a
+   * while, or at once with DOWN. Returns false for a name it does not know.
+   */
+  setPose(name) {
+    const sides = POSES[name];
+    if (!sides) return false;
+    for (const [i, kind] of sides.entries()) {
+      if (kind === null) continue;
+      const arm = this.arms[i];
+      arm.pose = kind === "down" ? null : kind;
+      arm.poseSince = this.clock;
+      arm.poseUntil = kind === "down" ? 0 : this.clock + ARM_POSES[kind].seconds;
+    }
+    return true;
+  }
+
+  /**
+   * Moves the joints of the arms toward what they should be doing: a pose that was asked for, a
+   * small gesture while talking, or hanging.
+   */
   moveArms(pose, delta) {
     const step = Math.min(delta, 0.05);
     this.clock += step;
     const talk = Math.min(1, Math.max(0, pose.talk ?? 0));
     for (const arm of this.arms) {
+      if (arm.pose && this.clock >= arm.poseUntil) arm.pose = null;
       if (this.clock >= arm.until) {
         // While talking, a gesture is held for a second or two; in between the arm hangs.
         const gesturing = talk > 0.5 && Math.random() < 0.6;
@@ -225,6 +265,30 @@ export class Avatar2DView {
       const wanted = Math.min(1, Math.max(0, arm.target * talk));
       arm.speed += ((wanted - arm.value) * ARM_STIFFNESS ** 2 - arm.speed * 2 * ARM_STIFFNESS) * step;
       arm.value += arm.speed * step;
+
+      let targets;
+      let stiffness = POSE_STIFFNESS;
+      if (arm.pose) {
+        const shape = ARM_POSES[arm.pose];
+        const swing = shape.swing ? shape.swing * Math.sin((this.clock - arm.poseSince) * shape.rate * 2.2) : 0;
+        targets = [shape.shoulder, shape.elbow + swing, shape.wrist + swing * 0.5];
+        if (shape.swing) stiffness = ARM_STIFFNESS;
+      } else {
+        // A gesture: the arm leaves the side and the forearm comes toward the front of the body
+        // (an elbow does not bend outward). A hanging arm is not quite still.
+        const gesture = arm.value;
+        const idle = 0.006 * Math.sin(this.clock * 0.8 + arm.phase);
+        const wave = Math.sin(this.clock * 2.3 + arm.phase) * gesture;
+        targets = [
+          ARM_REACH.shoulder * gesture * arm.lift + idle,
+          -ARM_REACH.elbow * gesture,
+          ARM_REACH.wrist * (0.4 * gesture + 0.6 * wave),
+        ];
+      }
+      for (let i = 0; i < 3; i++) {
+        arm.speeds[i] += ((targets[i] - arm.angles[i]) * stiffness ** 2 - arm.speeds[i] * 2 * stiffness) * step;
+        arm.angles[i] += arm.speeds[i] * step;
+      }
     }
   }
 
@@ -496,15 +560,11 @@ export class Avatar2DView {
       const right = rest[k] > centerX;
       const sign = right ? -1 : 1;
       const arm = this.arms[right ? 1 : 0];
-      const gesture = arm.value;
       const joint = (point) => (right ? mirror(point) : point);
-      // a hanging arm is not quite still
-      const idle = 0.006 * Math.sin(this.clock * 0.8 + arm.phase);
-      const wave = Math.sin(this.clock * 2.3 + arm.phase) * gesture;
       const turns = [
-        [joint(ARM.wrist), this.wristWeights[index] * sign * ARM_REACH.wrist * (0.4 * gesture + 0.6 * wave)],
-        [joint(ARM.elbow), this.elbowWeights[index] * -sign * ARM_REACH.elbow * gesture],
-        [joint(ARM.shoulder), sign * (ARM_REACH.shoulder * gesture * arm.lift + idle)],
+        [joint(ARM.wrist), this.wristWeights[index] * sign * arm.angles[2]],
+        [joint(ARM.elbow), this.elbowWeights[index] * sign * arm.angles[1]],
+        [joint(ARM.shoulder), sign * arm.angles[0]],
       ];
       let x = rest[k];
       let y = rest[k + 1];

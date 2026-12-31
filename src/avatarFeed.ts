@@ -1,3 +1,4 @@
+import type { AvatarPose } from "./avatarPose.js";
 import type { SpeechObserver } from "./speaker.js";
 import { closedMouth, createSpeechTrack, type MouthShape } from "./speechShape.js";
 
@@ -15,7 +16,9 @@ export type AvatarEvent =
   | { type: "speech"; speaking: boolean; text?: string }
   | { type: "mouth"; open: number; vowels: number[] }
   /** How many characters (code points) of the reply have been spoken so far. */
-  | { type: "caption"; chars: number };
+  | { type: "caption"; chars: number }
+  /** The avatar takes a pose (see avatarPose.ts). */
+  | { type: "pose"; pose: AvatarPose };
 
 export interface AvatarFeed {
   readonly speaking: boolean;
@@ -78,6 +81,8 @@ export interface MouthObserverOptions {
   leadInMs?: number;
   /** Guesses the part of `text` spoken after `spokenMs`, while the reply's length is unknown. */
   estimateSpokenText?: (text: string, spokenMs: number) => string;
+  /** A pose the avatar takes when this reply starts to play. */
+  pose?: AvatarPose;
 }
 
 const round = (value: number): number => Math.round(value * 1000) / 1000;
@@ -167,6 +172,9 @@ export function createMouthObserver(options: MouthObserverOptions): SpeechObserv
         speaking: true,
         ...(options.text === undefined ? {} : { text: options.text }),
       });
+      if (options.pose !== undefined) {
+        feed.publish({ type: "pose", pose: options.pose });
+      }
       timer = setInterval(tick, options.tickMs ?? MOUTH_TICK_MS);
     },
     end(): void {
