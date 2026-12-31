@@ -290,8 +290,12 @@ function readRequiredPromptFile(promptPath: string, label: string): string {
   return content;
 }
 
+export function loadCharacterPrompt(characterPromptPath: string): string {
+  return readRequiredPromptFile(characterPromptPath, "Character prompt");
+}
+
 export function loadSystemPrompt(characterPromptPath: string, replyPromptPath: string): string {
-  const character = readRequiredPromptFile(characterPromptPath, "Character prompt");
+  const character = loadCharacterPrompt(characterPromptPath);
   const system = readRequiredPromptFile(replyPromptPath, "System prompt");
   return `${character}\n\n${system}`;
 }
@@ -351,6 +355,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
   });
 
   const log = createLogger(config, (tag, line) => chatLogger.push(tag, line));
+  const characterPrompt = loadCharacterPrompt(config.characterPromptPath);
   const systemPrompt = loadSystemPrompt(config.characterPromptPath, config.replyPromptPath);
   const transcriber = createGeminiTranscriber({
     apiKey: config.geminiApiKey,
@@ -574,6 +579,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
   const fileWriter = createGeminiFileWriter({
     apiKey: config.geminiApiKey,
     model: config.geminiReplyModel,
+    characterPrompt,
   });
 
   const missingFilePostPermissions = (guild: Guild, channel: GuildBasedChannel): string[] => {

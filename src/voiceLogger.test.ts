@@ -530,8 +530,8 @@ test("createConversationResponder orders chronologically, highlights new utteran
   assert.equal(prompts.length, 1);
   assert.equal(skips, 1);
   assert.equal(replies.length, 0);
-  const idxA = prompts[0]!.indexOf("[00:00:01Z] A: テストだよ");
-  const idxB = prompts[0]!.indexOf("[00:00:02Z] B: うん");
+  const idxA = prompts[0]!.indexOf("[09:00:01] A: テストだよ");
+  const idxB = prompts[0]!.indexOf("[09:00:02] B: うん");
   assert.ok(idxA >= 0 && idxB > idxA);
 
   // Continuous utterances faster than debounceMs must still trigger once maxWaitMs elapses

@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { normalizeAttachmentRef, type ChatContentPart } from "./chatFeed.js";
 import { DEFAULT_POST_SPEECH, parseFileDirective, type FileRequest } from "./fileShare.js";
+import { formatJapanDate, formatJapanTime } from "./japanTime.js";
 
 export const DEFAULT_GEMINI_REPLY_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_REPLY_DEBOUNCE_MS = 250;
@@ -168,8 +169,8 @@ export function parseChatLookRequest(reply: string): string[] | null {
 }
 
 function formatEntryLine(entry: ConversationEntry): string {
-  const time = entry.timestamp.toISOString().slice(11, 19);
-  return `[${time}Z] ${entry.speakerName}: ${entry.text}`;
+  const time = formatJapanTime(entry.timestamp);
+  return `[${time}] ${entry.speakerName}: ${entry.text}`;
 }
 
 export function isSubstantiveUtterance(text: string): boolean {
@@ -189,7 +190,6 @@ export function formatConversationPrompt(
   /** The file posting section, when posting is wired up. */
   fileShareStatus?: string,
 ): string {
-  const currentTime = now.toISOString().slice(11, 19);
   const floorStatus =
     floorSilenceMs === null
       ? "誰も話していない"
@@ -197,7 +197,7 @@ export function formatConversationPrompt(
         ? "誰かが話している途中"
         : `静か（約 ${(floorSilenceMs / 1000).toFixed(1)} 秒）`;
   const sections = [
-    `現在時刻: ${currentTime}Z / 音声状況: ${floorStatus}`,
+    `現在の日時（日本時間）: ${formatJapanDate(now)} ${formatJapanTime(now)} / 音声状況: ${floorStatus}`,
     `以下はあなたが参加している会話のログです（あなた自身の過去の発言は「${AI_SPEAKER_NAME}」です）。「最新の発話」を受けて当事者として今発言するならそのセリフだけを、黙って聞くなら ${NO_REPLY_TOKEN} とだけ返してください。`,
     ...(chatIndex === undefined
       ? []

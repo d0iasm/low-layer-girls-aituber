@@ -83,7 +83,11 @@ test("file writer returns the bare file content", async () => {
   const writer = createGeminiFileWriter({
     apiKey: "k",
     model: "m",
+    characterPrompt: "CHARACTER",
+    now: () => new Date("2026-12-31T15:30:00Z"),
     createInteraction: async (params) => {
+      assert.match(params.system_instruction, /CHARACTER$/);
+      assert.match(params.input, /2027年1月1日/);
       inputs.push(params.input);
       return { output_text: "```c\nint main(void) { return 0; }\n```" };
     },

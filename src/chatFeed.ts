@@ -6,6 +6,8 @@
  * fast as before.
  */
 
+import { formatJapanTime } from "./japanTime.js";
+
 export const DEFAULT_CHAT_MAX_POSTS = 12;
 export const DEFAULT_CHAT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const MAX_INLINE_TEXT_CHARS = 400;
@@ -315,7 +317,7 @@ export function createChatFeed(options: ChatFeedOptions = {}): ChatFeed {
       }
       return posts
         .map((post) => {
-          const time = `${post.timestamp.toISOString().slice(11, 19)}Z] #${post.channelName}`;
+          const time = `${formatJapanTime(post.timestamp)}] #${post.channelName}`;
           if (post.hidden) {
             return `[${time} ${post.authorName}:（中身が見えない投稿。あなたへのメンションを付けて貼り直してもらうと見える）`;
           }
