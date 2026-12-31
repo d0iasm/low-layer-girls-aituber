@@ -64,7 +64,7 @@ seconds_until_lull() {
         for (user in open) talk = now
         left = talk + quiet - now
         if (spoke + reply - now > left) left = spoke + reply - now
-        print left > 0 ? int(left) + 1 : 0
+        print (left > 0 ? int(left) + 1 : 0)
       }'
 }
 
