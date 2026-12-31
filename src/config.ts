@@ -5,6 +5,7 @@ import {
   DEFAULT_REPLY_PROMPT_PATH,
 } from "./responder.js";
 import { DEFAULT_AVATAR_VRM_PATH } from "./avatarFeed.js";
+import { DEFAULT_CLAUDE_REQUEST_DIR } from "./claudeRequests.js";
 import { DEFAULT_CLAUDE_STATUS_DIR } from "./claudeStatus.js";
 import { DEFAULT_DEBUG_WEB_PORT } from "./debugServer.js";
 import { DEFAULT_SHARE_DIR } from "./fileShare.js";
@@ -77,6 +78,10 @@ export interface AppConfig {
   geminiMemoryModel: string;
   /** Folder where the Claude sessions working on the project write what they are doing. */
   claudeStatusDir: string;
+  /** Folder where requests that the AI passes on to Claude are written. */
+  claudeRequestDir: string;
+  /** Discord user ids of the people whose voice may ask the AI to pass a request on to Claude. */
+  claudeRequestUserIds: Set<string>;
   speakerMap: Map<string, string>;
   silenceTimeoutMs: number;
   debugVoice: boolean;
@@ -100,6 +105,22 @@ const MAX_VOICE_HOLD_MAX_MS = 30_000;
 const MIN_VOICE_BARGE_IN_MS = 0;
 const MAX_VOICE_BARGE_IN_MS = 5_000;
 const DEFAULT_CHARACTER_PROMPT_PATH = "prompts/character.md";
+
+/** A comma-separated list of Discord user ids. Anything that is not an id is an error, not a name. */
+export function parseUserIds(name: string, raw: string | undefined): Set<string> {
+  const ids = new Set<string>();
+  for (const part of (raw ?? "").split(",")) {
+    const id = part.trim();
+    if (id === "") {
+      continue;
+    }
+    if (!/^\d{15,22}$/.test(id)) {
+      throw new Error(`Invalid ${name} entry. Expected Discord user ids separated by commas.`);
+    }
+    ids.add(id);
+  }
+  return ids;
+}
 
 export function parseSpeakerMap(raw: string | undefined): Map<string, string> {
   const map = new Map<string, string>();
@@ -334,6 +355,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ),
     geminiMemoryModel: env.GEMINI_MEMORY_MODEL?.trim() || DEFAULT_GEMINI_MEMORY_MODEL,
     claudeStatusDir: env.CLAUDE_STATUS_DIR?.trim() || DEFAULT_CLAUDE_STATUS_DIR,
+    claudeRequestDir: env.CLAUDE_REQUEST_DIR?.trim() || DEFAULT_CLAUDE_REQUEST_DIR,
+    claudeRequestUserIds: parseUserIds("CLAUDE_REQUEST_USER_IDS", env.CLAUDE_REQUEST_USER_IDS),
     speakerMap: parseSpeakerMap(env.SPEAKER_MAP),
     silenceTimeoutMs: parseBoundedInt(
       "SILENCE_TIMEOUT_MS",

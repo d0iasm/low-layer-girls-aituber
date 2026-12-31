@@ -3,6 +3,11 @@ import { normalizeAttachmentRef, type ChatContentPart } from "./chatFeed.js";
 import type { CallRecorder, ContextView, PromptAttachment, PromptSection, TurnStatus } from "./contextView.js";
 import { parseStageDirective, soundsLikeStopRequest, type StageRequest } from "./asmStream.js";
 import { DEFAULT_POST_SPEECH, parseFileDirective, type FileRequest } from "./fileShare.js";
+import {
+  parseClaudeDirective,
+  type ClaudeRequestDecision,
+  type ClaudeRequests,
+} from "./claudeRequests.js";
 import { formatJapanDate, formatJapanDay, formatJapanTime } from "./japanTime.js";
 import { MEMORY_AI_NAME, type JournalEntry, type MemoryRole } from "./memory.js";
 
@@ -31,6 +36,8 @@ const DEFAULT_UNSAID_TTL_MS = 60_000;
 
 export interface ConversationEntry {
   speakerName: string;
+  /** The Discord user id of the speaker, for utterances heard in the voice channel. */
+  speakerId?: string;
   text: string;
   timestamp: Date;
 }
@@ -175,6 +182,11 @@ export interface ConversationResponderOptions {
   getCatchphraseStatus?: () => string;
   /** What the Claude sessions working on the project are doing, as a prompt section. Read anew for every reply. */
   getClaudeStatus?: () => string;
+  /**
+   * Passing requests on to Claude. Whether a request is written is decided there, in code, from
+   * who spoke; the model only proposes. When unset the model is not told and a directive is dropped.
+   */
+  claudeRequests?: ClaudeRequests;
   /** The latest restart of the AI. It is not kept in the history, so it never piles up there. */
   event?: ConversationEvent | undefined;
   /** Called just before `onReply` when the reply asks to switch the assembly code effect. */
@@ -359,8 +371,11 @@ function formatConversationLog(
 
 const REPEAT_WINDOW_MS = 60_000;
 const REPEAT_SIMILARITY = 0.8;
-/** A cut-off reply of which this share was heard is not said again. */
-const HEARD_ENOUGH_RATIO = 0.6;
+/**
+ * A cut-off reply of which this share was heard is not said again: starting over a sentence
+ * that people heard a good part of sounds like repeating it.
+ */
+const HEARD_ENOUGH_RATIO = 0.35;
 
 function spokenCore(text: string): string {
   // Directives such as POSE_RIGHT_UP are not spoken, so they do not count.
@@ -446,6 +461,8 @@ export function buildConversationPromptSections(
   closingNote?: string,
   /** What the Claude sessions working on the project are doing, when that is shared. */
   claudeStatus?: string,
+  /** Whether a request to Claude can be passed on now, and what became of recent ones. */
+  claudeRequestStatus?: string,
 ): PromptSection[] {
   const today = formatJapanDay(now);
   const floorStatus =
@@ -479,6 +496,7 @@ export function buildConversationPromptSections(
           },
         ]
       : []),
+    ...(claudeRequestStatus === undefined ? [] : [{ key: "claude-requests", label: "Claude への依頼", text: `--- Claude への依頼 ---\n${claudeRequestStatus}` }]),
     { key: "history", label: "会話ログ", text: `--- 会話ログ ---\n${formatConversationLog(entries, event, now, Boolean(memoryText))}` },
     ...(unsaid
       ? [
@@ -776,9 +794,10 @@ export function createConversationResponder(
       memory?.promptText(),
       options.browser ? formatBrowserStatus(browseRuns, currentNow) : undefined,
       reportRun
-        ? `頼まれて調べていた「${reportRun.task}」の結果が出た（上の「ブラウザ」）。まだ 2 人に伝えていないので、要点を 1〜2 文・90 文字以内のセリフで伝える。調べられなかったときは、そのことを短く伝える。「最新の発話」でもういい・やめてと言われていたときだけ ${NO_REPLY_TOKEN}。${BROWSE_TOKEN} は使わない。`
+        ? `頼まれて調べていた「${reportRun.task}」の結果が出た（上の「ブラウザ」）。まだ 2 人に伝えていないので、結論から先に、3〜4 文・150 文字前後（長くても 180 文字以内）のセリフで伝える。1 文ずつ短く区切り、短く言えることは短く言う。調べられなかったときは、そのことを短く伝える。「最新の発話」でもういい・やめてと言われていたときだけ ${NO_REPLY_TOKEN}。${BROWSE_TOKEN} は使わない。`
         : undefined,
       options.getClaudeStatus?.(),
+      options.claudeRequests?.describe(newEntries, history),
     );
     const prompt = joinPromptSections(promptSections);
     const isSuperseded = (): boolean =>
@@ -918,10 +937,29 @@ export function createConversationResponder(
         fileRequest = options.getFileShareStatus && options.onFileRequest ? parsed.request : null;
         reply = parsed.speech ?? (fileRequest ? DEFAULT_POST_SPEECH : null);
       }
+      let claudeDecision: ClaudeRequestDecision | null = null;
+      if (reply !== null) {
+        // A request to Claude is never spoken, and never written just because the model said so.
+        const directive = parseClaudeDirective(reply);
+        if (directive.request !== null || directive.cancel) {
+          reply = directive.reply === "" ? null : directive.reply;
+          if (options.claudeRequests) {
+            claudeDecision = options.claudeRequests.decide(
+              directive,
+              newEntries,
+              history,
+              // Attachments and web results are other people's text: no request may come from them.
+              lookRefs !== null || Boolean(reportRun),
+            );
+            reply = claudeDecision.ok ? (reply ?? claudeDecision.defaultSpeech) : claudeDecision.speech;
+          }
+        }
+      }
       if (
         reply !== null &&
         !fileRequest &&
         !stageRequest &&
+        !claudeDecision &&
         repeatsRecentSpeech(reply) &&
         !newEntries.some((entry) => asksToRepeat(entry.text))
       ) {
@@ -968,6 +1006,15 @@ export function createConversationResponder(
       }
       if (stageRequest) {
         options.onStageRequest?.(stageRequest);
+      }
+      if (claudeDecision?.ok) {
+        try {
+          claudeDecision.commit();
+        } catch (error: unknown) {
+          // Do not say "I passed it on" when nothing was written.
+          options.onError(error);
+          reply = "ごめん、Claudeへの依頼を書き出せなかった。";
+        }
       }
       turnStatus = "replied";
       turnSpeech = reply;

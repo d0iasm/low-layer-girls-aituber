@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { loadConfig, redactConfigValues, type AppConfig } from "./config.js";
 import { createAsmStream, type AsmStream } from "./asmStream.js";
 import { AVATAR_PLACEHOLDER_FILE, AVATAR_STATE_FILE, createAvatarFeed } from "./avatarFeed.js";
+import { createClaudeRequests, type ClaudeRequests } from "./claudeRequests.js";
 import { createClaudeStatus, type ClaudeStatus } from "./claudeStatus.js";
 import { createContextView, type ContextView } from "./contextView.js";
 import { createDebugLogStore, installConsoleCapture } from "./debugLog.js";
@@ -27,6 +28,7 @@ let asmStream: AsmStream | undefined;
 const browserMonitor = createBrowserMonitor();
 let contextView: ContextView | undefined;
 let claudeStatus: ClaudeStatus | undefined;
+let claudeRequests: ClaudeRequests | undefined;
 
 async function startDebugView(config: AppConfig): Promise<DebugServerHandle | undefined> {
   if (config.debugWebPort === 0) {
@@ -40,6 +42,7 @@ async function startDebugView(config: AppConfig): Promise<DebugServerHandle | un
       ...(config.browserExecutablePath === null ? {} : { browser: browserMonitor }),
       ...(contextView ? { context: contextView } : {}),
       ...(claudeStatus ? { claudeStatus } : {}),
+      ...(claudeRequests ? { claudeRequests } : {}),
       avatar: {
         feed: avatarFeed,
         ...(asmStream ? { asm: asmStream } : {}),
@@ -64,6 +67,15 @@ async function main(): Promise<void> {
     dir: resolve(config.claudeStatusDir),
     redact: (text) => redactConfigValues(text, config),
   });
+  // Without anyone on the allow list the AI is not told that requests exist.
+  if (config.claudeRequestUserIds.size > 0) {
+    claudeRequests = createClaudeRequests({
+      dir: resolve(config.claudeRequestDir),
+      allowedUserIds: config.claudeRequestUserIds,
+      redact: (text) => redactConfigValues(text, config),
+      onEvent: (message) => console.log(formatLogLine("CLAUDE", message)),
+    });
+  }
   // Without the debug view there is no avatar, and so no stage effect to tell the AI about.
   if (config.debugWebPort !== 0) {
     // Only the debug view reads it, so without the view nothing is recorded.
@@ -91,6 +103,7 @@ async function main(): Promise<void> {
     restartEvent: { at: restartLog.event.at, text: restartText },
     ...(contextView ? { contextView } : {}),
     claudeStatus,
+    ...(claudeRequests ? { claudeRequests } : {}),
   });
 
   let exiting = false;

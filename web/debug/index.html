@@ -216,13 +216,13 @@
   #claude-panel { flex: 1; overflow: auto; padding: 16px 20px; }
   #claude-panel h2 { font-size: 14px; margin: 0 0 4px; }
   #claude-panel p.note { margin: 0 0 12px; opacity: 0.7; font-size: 12px; }
-  #claude-tasks { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; max-width: 760px; }
-  #claude-tasks li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
-  #claude-tasks .state { display: inline-block; min-width: 4.5em; font-weight: 600; }
+  #claude-tasks, #claude-requests { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; max-width: 760px; }
+  #claude-tasks li, #claude-requests li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  #claude-tasks .state, #claude-requests .state { display: inline-block; min-width: 4.5em; font-weight: 600; }
   #claude-tasks li[data-state="done"] .state { color: #2a9d5c; }
   #claude-tasks li[data-state="failed"] .state { color: #d24b4b; }
   #claude-tasks li[data-stale] { opacity: 0.6; }
-  #claude-tasks .meta { font-size: 12px; opacity: 0.7; }
+  #claude-tasks .meta, #claude-requests .meta { font-size: 12px; opacity: 0.7; }
   #claude-prompt { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px;
     border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 0; max-width: 760px; }
   /* ?avatar=only: nothing but the avatar on a transparent page, for capturing in OBS. */
@@ -347,6 +347,9 @@
     <h2>Claude の作業状況</h2>
     <p class="note">Claude が共有フォルダに書いた状況。ノアは返答のたびにこれを読む（3 秒ごとに更新）。</p>
     <ul id="claude-tasks"></ul>
+    <h2>ノアから Claude への依頼</h2>
+    <p class="note">許可した人の声で頼まれたものだけが載る。</p>
+    <ul id="claude-requests"></ul>
     <h2>ノアに渡している文</h2>
     <pre id="claude-prompt"></pre>
   </section>
@@ -635,6 +638,38 @@ async function refreshClaudeStatus() {
     claudePromptEl.textContent = "読み込めませんでした（Bot が止まっているか、古い版です）";
   }
 }
+const claudeRequestsEl = document.getElementById("claude-requests");
+const CLAUDE_REQUEST_LABELS = { accepted: "受付", working: "作業中", done: "完了", failed: "失敗", declined: "見送り", cancelled: "取り消し" };
+async function refreshClaudeRequests() {
+  if (document.body.dataset.tab !== "claude" || document.hidden) return;
+  const line = (text) => { const item = document.createElement("li"); item.textContent = text; return item; };
+  try {
+    const response = await fetch("api/claude-requests", { cache: "no-store" });
+    if (response.status === 404) { claudeRequestsEl.replaceChildren(line("依頼の受け付けはオフです（CLAUDE_REQUEST_USER_IDS が未設定）")); return; }
+    if (!response.ok) throw new Error(String(response.status));
+    const { requests } = await response.json();
+    claudeRequestsEl.replaceChildren(...requests.map((request) => {
+      const item = document.createElement("li");
+      item.dataset.state = request.state;
+      const state = document.createElement("span");
+      state.className = "state";
+      state.textContent = request.held ? "保留中" : request.state === "accepted" && !request.seen ? "未着" : CLAUDE_REQUEST_LABELS[request.state] || request.state;
+      const text = document.createElement("span");
+      text.textContent = request.request;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `${request.requester} / ${new Date(request.createdAt).toLocaleTimeString("ja-JP")} / ${request.id}${request.note ? ` / ${request.note}` : ""}`;
+      item.append(state, text, meta);
+      return item;
+    }));
+    if (requests.length === 0) claudeRequestsEl.replaceChildren(line("最近の依頼はありません"));
+  } catch {
+    claudeRequestsEl.replaceChildren(line("読み込めませんでした"));
+  }
+}
+setInterval(refreshClaudeRequests, 3000);
+for (const button of tabButtons) button.addEventListener("click", refreshClaudeRequests);
+refreshClaudeRequests();
 setInterval(refreshClaudeStatus, 3000);
 for (const button of tabButtons) button.addEventListener("click", refreshClaudeStatus);
 document.addEventListener("visibilitychange", refreshClaudeStatus);

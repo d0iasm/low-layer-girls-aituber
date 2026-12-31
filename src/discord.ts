@@ -29,9 +29,11 @@ import {
 import { createBargeInConfirmer } from "./bargeIn.js";
 import { createChatFeed, type ChatContentPart } from "./chatFeed.js";
 import { createDiscordChatLogger } from "./chatLogger.js";
+import { COMMAND_STATE_FILE, registerWhenChanged } from "./commandRegistration.js";
 import { redactConfigValues, type AppConfig } from "./config.js";
 import { createChromeLauncher } from "./webBrowser.js";
 import { BROWSE_AGENT_PROMPT, createWebResearcher, type BrowserMonitor } from "./webResearch.js";
+import type { ClaudeRequests } from "./claudeRequests.js";
 import type { ClaudeStatus } from "./claudeStatus.js";
 import type { ContextView } from "./contextView.js";
 import {
@@ -263,10 +265,16 @@ async function registerGuildCommands(
   log: (tag: string, message: string) => void,
 ): Promise<void> {
   const rest = new REST({ version: "10" }).setToken(config.discordToken);
-  await rest.put(Routes.applicationGuildCommands(config.discordClientId, config.discordGuildId), {
-    body: commandDefinitions,
+  rest.on("rateLimited", ({ retryAfter, scope }) => {
+    log("WARN", `command registration is rate limited (${scope}), retrying in ${(retryAfter / 1000).toFixed(1)}s`);
   });
-  log("BOT", "registered /join and /leave for configured guild");
+  const route = Routes.applicationGuildCommands(config.discordClientId, config.discordGuildId);
+  const registered = await registerWhenChanged({
+    statePath: COMMAND_STATE_FILE,
+    content: [route, commandDefinitions],
+    register: () => rest.put(route, { body: commandDefinitions }),
+  });
+  log("BOT", `${registered ? "registered" : "kept"} /join and /leave for configured guild`);
 }
 
 /**
@@ -340,6 +348,8 @@ export interface BotOptions {
   contextView?: ContextView;
   /** What the Claude sessions working on the project are doing, told to the AI with every reply. */
   claudeStatus?: ClaudeStatus;
+  /** Requests the AI passes on to Claude for the people on the allow list. */
+  claudeRequests?: ClaudeRequests;
 }
 
 export async function startBot(config: AppConfig, options: BotOptions = {}): Promise<BotHandle> {
@@ -460,7 +470,12 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
         log("WARN", `could not read the input token limit of the reply model: ${message}`);
       });
   }
-  await registerGuildCommands(config, log);
+  // Not awaited: Discord keeps the commands of the last run, and restarting often can hold the
+  // registration back for half a minute, which must not keep the bot out of the voice channel.
+  registerGuildCommands(config, log).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    log("ERROR", `could not register /join and /leave: ${message}`);
+  });
 
   let canReadAllPosts = false;
   try {
@@ -1036,6 +1051,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       getCatchphraseStatus: () => catchphrase.describe(),
       ...(memory ? { memory } : {}),
       ...(options.claudeStatus ? { getClaudeStatus: () => options.claudeStatus!.describe() } : {}),
+      ...(options.claudeRequests ? { claudeRequests: options.claudeRequests } : {}),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
           if (activeSession?.speaker === speaker) {
@@ -1156,6 +1172,8 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
             }
             responder.addUtterance({
               speakerName: utterance.speakerName,
+              // Who may ask Claude for something is judged by this id, never by the name.
+              speakerId: utterance.userId,
               text,
               timestamp: utterance.startedAt,
             });

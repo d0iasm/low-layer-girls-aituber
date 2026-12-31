@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { AsmStream } from "./asmStream.js";
 import { isCodeLanguage } from "./codePrograms.js";
 import type { AvatarEvent, AvatarFeed } from "./avatarFeed.js";
+import type { ClaudeRequests } from "./claudeRequests.js";
 import type { ClaudeStatus } from "./claudeStatus.js";
 import type { ContextView } from "./contextView.js";
 import type { DebugLogEntry, DebugLogStore } from "./debugLog.js";
@@ -68,6 +69,8 @@ export interface DebugServerOptions {
   context?: ContextView;
   /** Adds the Claude tab's route: what the Claude sessions working on the project are doing. */
   claudeStatus?: ClaudeStatus;
+  /** Adds the requests passed on to Claude to the Claude tab. */
+  claudeRequests?: ClaudeRequests;
   contextPagePath?: string;
   contextScriptPath?: string;
 }
@@ -368,6 +371,13 @@ export function startDebugServer(options: DebugServerOptions): Promise<DebugServ
   if (claudeStatus) {
     // Read from the shared folder when a page asks, like for a reply.
     routes.set("/api/claude-status", ({ response }) => sendJson(response, 200, claudeStatus.snapshot()));
+  }
+
+  const claudeRequests = options.claudeRequests;
+  if (claudeRequests) {
+    routes.set("/api/claude-requests", ({ response }) =>
+      sendJson(response, 200, { requests: claudeRequests.snapshot() }),
+    );
   }
 
   // The few things the page may change. Everything else is read-only.
