@@ -198,13 +198,23 @@ function formatTaskLine(task: ClaudeTask, now: Date): string {
 }
 
 export function formatClaudeStatus(tasks: readonly ClaudeTask[], now: Date): string {
-  if (tasks.length === 0) {
-    return "（いま書かれている作業はない。Claude が何をしているかは分からない）";
-  }
-  const shown = tasks.slice(0, MAX_SHOWN);
+  // A session that never said what it does is known only from the hook's sign of life.
+  const named = tasks.filter((task) => task.title !== null);
+  const unnamed = tasks.filter(
+    (task) => task.title === null && !task.stale && (task.state === "working" || task.state === "waiting"),
+  ).length;
+  const shown = named.slice(0, MAX_SHOWN);
   const lines = shown.map((task) => formatTaskLine(task, now));
-  if (tasks.length > shown.length) {
-    lines.push(`（ほかに ${tasks.length - shown.length} 件）`);
+  if (named.length > shown.length) {
+    lines.push(`（ほかに ${named.length - shown.length} 件）`);
+  }
+  if (unnamed > 0) {
+    lines.push(
+      `（${lines.length === 0 ? "" : "ほかに、"}内容が書かれていない作業が ${unnamed} 件動いている。中身は分からない）`,
+    );
+  }
+  if (lines.length === 0) {
+    return "（いま書かれている作業はない。Claude が何をしているかは分からない）";
   }
   return lines.join("\n");
 }
