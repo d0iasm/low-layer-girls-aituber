@@ -381,7 +381,12 @@ test("debug server serves the avatar model, its replacement, the scripts and the
     const meta = JSON.parse((await get(server.port, "/avatar2d/meta.json")).body.toString()) as {
       parts: Record<string, unknown>;
     };
-    for (const name of ["legs", "body", "armrd", "armld", "armr", "arml", "face", "hair", ...Object.keys(meta.parts)]) {
+    // The script loads one picture of the hand for each name in its own list; without any one of
+    // them the avatar is not shown at all.
+    const hands = /const HAND = \{ pictures: \[([^\]]+)\]/.exec(script2d.body.toString())?.[1];
+    const handParts = [...(hands ?? "").matchAll(/"(\w+)"/g)].map((match) => `hand${match[1]}`);
+    assert.ok(handParts.length > 0);
+    for (const name of ["legs", "body", "armrd", "armld", "armr", "arml", "face", "hair", ...Object.keys(meta.parts), ...handParts]) {
       const part = await get(server.port, `/avatar2d/${name}.png`);
       assert.equal(part.status, 200, name);
       assert.equal(part.headers["content-type"], "image/png", name);
