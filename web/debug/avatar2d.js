@@ -501,10 +501,13 @@ export class Avatar2DView {
     const gone = [];
     for (let y = 0; y < height && !hand; y++) {
       for (let x = 0; x < width; x++) {
-        if ((x - elbow[0]) * axis[0] + (y - elbow[1]) * axis[1] < long * 0.6) continue;
-        if (cloth(x, y) || cloth(Math.round(x - axis[0] * line), Math.round(y - axis[1] * line)) || cloth(Math.round(x - axis[0] * line * 0.5), Math.round(y - axis[1] * line * 0.5))) continue;
-        // (the lines along the two sides of the hanging forearm run along the arm: they have cloth beside them)
-        if (kind === "down" && y < wrist[1] && dark(x, y) && (cloth(x + Math.round(line), y) || cloth(x - Math.round(line), y))) continue;
+        const far = (x - elbow[0]) * axis[0] + (y - elbow[1]) * axis[1];
+        if (far < long * 0.6) continue;
+        // (nothing of the sleeve is further than a little past the wrist: the shade between the fingers has the colour of the cloth)
+        const sleeve = far < long + 16 * perUnit;
+        if (sleeve && (cloth(x, y) || cloth(Math.round(x - axis[0] * line), Math.round(y - axis[1] * line)) || cloth(Math.round(x - axis[0] * line * 0.5), Math.round(y - axis[1] * line * 0.5)))) continue;
+        // (the lines along the two sides of the forearm and the cuff run along the arm: they have cloth beside them)
+        if (sleeve && dark(x, y) && (cloth(Math.round(x - axis[1] * line), Math.round(y + axis[0] * line)) || cloth(Math.round(x + axis[1] * line), Math.round(y - axis[0] * line)))) continue;
         gone.push((y * width + x) * 4);
       }
     }
