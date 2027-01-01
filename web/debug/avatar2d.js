@@ -32,9 +32,6 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 // the picture from the side and as the flat one made narrower (the two are as wide as each
 // other there); `larger`: how much larger the hand is than in the held-out drawing of the arm
 // (against the forearm, the hands of the sample avatars are 0.46 to 0.59, and that one 0.47);
-// `change`: over which part of the change from the hanging drawing of the arm to the held-out
-// one the hand of the hanging drawing gives way to this one, and `past`: how far past the end of
-// its cuff that drawing is let go unseen;
 // `thin`: how wide the pictures from the side are, in parts of the width of the flat ones, which
 // are not made narrower than that (the one from the side of the thumb is the relaxed hand of
 // the standing drawing, with its fingers curled toward the palm, and so the wider); `quick`: how fast the hand turns to the way it should face
@@ -45,9 +42,9 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 // thumb where the hand leaves the cuff, and `out`: how far past the end of the cuff that row is;
 // `under`: how far before where the cuff begins the sleeve is drawn again over
 // the hand, so that the hand comes out of the cuff.
-const HAND = { pictures: ["palm", "back", "side", "edge"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: { side: 0.8, edge: 0.4 }, flat: [0.28, 0.4], under: 4, change: [0, 0.1, 0.22], past: [0, 2], quick: 6, inside: 10, base: 90, out: 5 };
+const HAND = { pictures: ["palm", "back", "side", "edge"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: { side: 0.8, edge: 0.4 }, flat: [0.28, 0.4], under: 4, quick: 6, inside: 10, tuck: 8, base: 90, out: 5 };
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
-const ARM_CHANGE = [0.32, 0.6];
+const ARM_CHANGE = [0.01, 0.6];
 // and between these bends of the elbow, measured from how the arm hangs
 const BEND_CHANGE = [0.25, 0.9];
 // Where the edges of the arm are measured while it changes: steps along the arm, in the units of
@@ -138,7 +135,7 @@ const SHOULDER_DROP = [1.45, 0.5];
 // `merge`: how far inside the side of the body the under side of the sleeve has gone unseen,
 // `lower`: from how far under the line of the arm, and `near`: up to which parts of the
 // length of the upper arm from the shoulder.
-const ROOM = { wide: 32, least: 0.38, step: 4, headings: [1.45, 1.0], straight: [0.2, 0.5], merge: 14, lower: [2, 14], near: [0.5, 0.85], early: 0.35 };
+const ROOM = { wide: 32, least: 0.38, step: 4, headings: [1.45, 1.0], straight: [0.2, 0.5], merge: 14, lower: [2, 14], near: [0.5, 0.85], early: 0.2, over: 5 };
 // How far toward the body the end of a level or raised sleeve is taken, and where along the arm
 // from the shoulder that ends.
 const RISE_IN = 30;
@@ -800,7 +797,7 @@ export class Avatar2DView {
    * body, ROOM.wide where the body is farther than the sleeve reaches). The body is taken as it
    * is drawn, from its picture.
    */
-  roomBeside(part, heading) {
+  roomBeside(part, heading, from, height) {
     if (!this.bodyEdge) {
       // how far from the middle of the figure the body reaches at each height (the narrower side)
       const image = this.images.body;
@@ -832,13 +829,12 @@ export class Avatar2DView {
     };
     const sin = Math.sin(heading);
     const cos = Math.cos(heading);
-    const from = this.rig.center - part.shoulder[0];
     const count = Math.ceil((part.upperLength + part.foreLength) / ROOM.step) + 2;
     const room = new Float32Array(count);
     for (let n = 0; n < count; n++) {
       // (out from the middle and down; under the arm is toward the middle and down)
       const side = from + n * ROOM.step * sin;
-      const y = part.shoulder[1] + n * ROOM.step * cos;
+      const y = height + n * ROOM.step * cos;
       let far = 0;
       while (far < ROOM.wide && !inside(side - far * cos, y + far * sin)) far++;
       room[n] = far;
@@ -1295,7 +1291,7 @@ export class Avatar2DView {
     // toward the body has no outline of its own. So an arm whose elbow bends away from how it
     // hangs is shown by the held-out drawing as well, which has the whole sleeve.
     const change = this.arms.map((arm) => Math.max(
-      smooth(ARM_CHANGE[0], ARM_CHANGE[1], arm.angles[0]),
+      smooth(ARM_REST[0] + ARM_CHANGE[0], ARM_CHANGE[1], arm.angles[0]),
       smooth(BEND_CHANGE[0], BEND_CHANGE[1], Math.abs(arm.angles[1] - arm.angles[0] - (ARM_REST[1] - ARM_REST[0]))),
     ));
     // What places one drawing of one arm.
@@ -1335,7 +1331,8 @@ export class Avatar2DView {
         drop: kind === "out" ? smooth(SHOULDER_DROP[0], SHOULDER_DROP[1], arm.angles[0]) : 0,
         // How much room there is under the line of the arm before the side of the body, at each
         // step along the arm (see ROOM), and how much of what does not fit is drawn in.
-        room: kind === "out" && arm.angles[0] < ROOM.headings[0] ? this.roomBeside(part, arm.angles[0]) : null,
+        // (from where the shoulder of the drawing is while it changes from the other)
+        room: kind === "out" && arm.angles[0] < ROOM.headings[0] ? this.roomBeside(part, arm.angles[0], this.rig.center - (part.shoulder[0] + (other.shoulder[0] - part.shoulder[0]) * toOther), part.shoulder[1] + (other.shoulder[1] - part.shoulder[1]) * toOther) : null,
         fit: smooth(ROOM.headings[0], ROOM.headings[1], arm.angles[0]),
         forearmFits: 1 - smooth(ROOM.straight[0], ROOM.straight[1], Math.abs(arm.angles[1] - arm.angles[0])),
         // How near the arm is to level, or above it. The drawing of the arm fades out where it
@@ -1495,7 +1492,8 @@ export class Avatar2DView {
           const at = Math.max(0, Math.min(set.room.length - 1.001, along / ROOM.step));
           const here = Math.floor(at);
           const room = set.room[here] + (set.room[here + 1] - set.room[here]) * (at - here);
-          const keep = Math.max(ROOM.least, Math.min(1, room / ROOM.wide));
+          // (and a little way in over the body, so that no background shows between them)
+          const keep = Math.max(ROOM.least, Math.min(1, (room + ROOM.over) / ROOM.wide));
           // (the forearm of a bent arm is not beside the body as the upper arm is)
           const part = along > set.part.upperLength ? set.forearmFits : 1;
           const less = -above * (1 - keep) * set.fit * part * smooth(-70, -20, along);
@@ -1653,9 +1651,9 @@ export class Avatar2DView {
       };
       // (the hand of the hanging drawing gives way to the hand that is a part of its own early in the change)
       // (this one is there in full before that one goes, so that nothing is seen through a hand)
-      const handIn = smooth(HAND.change[0], HAND.change[1], change[i]);
-      const handOut = smooth(HAND.change[1], HAND.change[2], change[i]);
-      if (kind === "down") layer.texture = handOut >= 1 ? layer.textures.bare : layer.textures.whole;
+      // (the two are the same hand, so one takes the other's place at once: nothing is seen through either)
+      const handIn = change[i] > 0 ? 1 : 0;
+      if (kind === "down") layer.texture = handIn ? layer.textures.bare : layer.textures.whole;
       if (kind === "out") this.placeHand(i, layer, handIn, delta, now, (positions, k, x, y) => place(positions, k, x, y, shoulderY));
       for (let k = 0; k < rest.length; k += 2) {
         const index = k >> 1;
@@ -1690,7 +1688,6 @@ export class Avatar2DView {
           const below = weights.shoulderAcross[index];
           if (below > WEB.lower[0]) shown *= 1 - webs[i][2] * (1 - smooth(WEB.fade[0] * webs[i][3], WEB.fade[1] * webs[i][3], weights.shoulderAlong[index])) * smooth(WEB.lower[0], WEB.lower[1], below);
         }
-        if (kind === "down" && handOut > 0) shown *= 1 - handOut * smooth(layer.cuff + HAND.past[0], layer.cuff + HAND.past[1], weights.foreAlong[index]);
         layer.seen[index] = shown;
         place(positions, k, x, y, shoulderY);
       }
@@ -1732,7 +1729,11 @@ export class Avatar2DView {
     // The flat picture is as wide as the thumb is seen to the side of the fingers, and turned
     // over with it; the one from the side keeps its width and has its palm on the side the palm
     // faces.
-    const flat = smooth(HAND.flat[0], HAND.flat[1], Math.abs(thumb));
+    // (One picture takes the place of the other at once, where the two are as wide: a hand of
+    // which two pictures are seen through each other is not a hand. It goes back at a smaller
+    // width than it came, so it does not go to and fro about one width.)
+    hand.open = still || !hand.was ? Math.abs(thumb) > (HAND.flat[0] + HAND.flat[1]) / 2 : hand.open ? Math.abs(thumb) > HAND.flat[0] : Math.abs(thumb) > HAND.flat[1];
+    const flat = hand.open ? 1 : 0;
     const fromThumb = turned.thumb[2] >= 0;
     hand.facing = palm === 0 ? hand.facing ?? 1 : Math.sign(palm);
     // A picture is held by one of its rows at a place on the arm, and is as large whatever the
@@ -1752,7 +1753,10 @@ export class Avatar2DView {
       const back = Math.hypot(again[0] - joint[0], again[1] - joint[1]);
       const into = back > 1 ? [(again[0] - joint[0]) / back, (again[1] - joint[1]) / back] : [-along[0], -along[1]];
       const sides = into[1] * across[0] - into[0] * across[1] < 0 ? [-into[1], into[0]] : [into[1], -into[0]];
-      const end = Math.min(HAND.size[1], bend + Math.max(0, back - HAND.inside) / size);
+      // (and no more than HAND.tuck inside the cuff: while one drawing of the arm changes into
+      // the other, only the cuffs of the two are sure to lie over it in full)
+      const tucked = Math.max(0, (cuff[0] - joint[0]) * into[0] + (cuff[1] - joint[1]) * into[1]) + HAND.tuck;
+      const end = Math.min(HAND.size[1], bend + Math.max(0, Math.min(back - HAND.inside, tucked)) / size);
       hand.covered = Math.min(hand.covered, back - (end - bend) * size);
       for (let corner = 0; corner < 6; corner++) {
         const x = ((corner & 1) * HAND.size[0] - HAND.wrist[0]) * wide * HAND.larger;
