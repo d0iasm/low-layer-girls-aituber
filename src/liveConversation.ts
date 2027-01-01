@@ -19,14 +19,38 @@ const MAX_RECENT_ENTRIES = 30;
 const INPUT_TRANSCRIPT_IDLE_MS = 1_500;
 
 /**
- * Audio of a reply held back at most, while its text has not shown that it says anything. A
- * model that should stay silent still sends a second or so of sound with "..." as its text.
+ * How long a reply that is still arriving is held back, from its first audio, while its text has
+ * not shown that it says anything. A model that should stay silent still sends a second or so of
+ * sound, with "..." or a word for silence as its text. The audio arrives many times faster than
+ * it plays, so this is time on the clock and not the length of the audio.
  */
 export const LIVE_HOLD_MAX_MS = 1_500;
 
-/** Whether a reply's text has anything to say: dots, spaces and invisible marks are nothing. */
+// The letters the AI talks in. A "reply" in any other script is the model naming its silence.
+const SPOKEN_CHARACTERS = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Latin}0-9０-９]/gu;
+// What the model writes when it means to say nothing.
+const SILENCE_WORDS = [
+  "無言",
+  "沈黙",
+  "静寂",
+  "黙る",
+  "だんまり",
+  "silence",
+  "silent",
+  "noreply",
+  "noresponse",
+  "noaudio",
+  "nospeech",
+];
+
+/**
+ * Whether a reply's text has anything to say. Dots, spaces, invisible marks, other scripts and a
+ * lone word for silence are nothing. The text arrives in pieces, so the beginning of such a word
+ * does not count yet either.
+ */
 export function saysSomething(text: string): boolean {
-  return /[\p{L}\p{N}]/u.test(text);
+  const spoken = (text.match(SPOKEN_CHARACTERS) ?? []).join("").toLowerCase();
+  return spoken !== "" && !SILENCE_WORDS.some((word) => word.startsWith(spoken));
 }
 
 export interface LiveSystemInstructionInput {
@@ -95,6 +119,8 @@ export interface LiveConversationOptions {
   onPlayingChange?: (playing: boolean) => void;
   log: (tag: string, message: string) => void;
   connect?: ConnectLive;
+  /** See LIVE_HOLD_MAX_MS. */
+  holdMaxMs?: number;
   now?: () => Date;
 }
 
@@ -119,6 +145,7 @@ interface Turn {
   /** Audio received so far, without the lead-in. */
   audioMs: number;
   createdAt: number;
+  holdTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /**
@@ -216,6 +243,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     for (const current of turns) {
       cut ||= current.playing;
       current.closed = true;
+      clearHold(current);
       current.abort.abort("interrupted");
       current.stream.destroy();
     }
@@ -268,7 +296,16 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
       released: false,
       audioMs: 0,
       createdAt: performance.now(),
+      holdTimer: null,
     };
+    // A reply still arriving after this long is a long one, whatever became of its text. One
+    // that has all arrived without a word waits for the end of its turn, and is dropped there.
+    created.holdTimer = setTimeout(() => {
+      created.holdTimer = null;
+      if (!created.released && !created.closed && !created.abort.signal.aborted) {
+        release(created, "long");
+      }
+    }, options.holdMaxMs ?? LIVE_HOLD_MAX_MS);
     const leadIn = Buffer.alloc(Math.ceil(Math.max(0, options.leadInMs) / 20) * DISCORD_OUTPUT_FRAME_BYTES);
     if (leadIn.length > 0) {
       quietly(() => created.observer?.push(leadIn));
@@ -279,11 +316,19 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     return created;
   };
 
+  const clearHold = (current: Turn): void => {
+    if (current.holdTimer !== null) {
+      clearTimeout(current.holdTimer);
+      current.holdTimer = null;
+    }
+  };
+
   const release = (current: Turn, reason: string): void => {
     if (current.released) {
       return;
     }
     current.released = true;
+    clearHold(current);
     if (held === current) {
       held = null;
     }
@@ -304,6 +349,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
       turn = null;
     }
     current.closed = true;
+    clearHold(current);
     current.abort.abort("silent");
     current.stream.destroy();
     turns.delete(current);
@@ -350,8 +396,6 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
         // The text can come after the sound, so a little sound waits for it.
         if (saysSomething(outputText)) {
           release(current, "words");
-        } else if (current.audioMs >= LIVE_HOLD_MAX_MS) {
-          release(current, "long");
         }
       }
     },

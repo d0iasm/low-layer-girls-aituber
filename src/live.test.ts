@@ -386,7 +386,7 @@ test("live system instruction carries the situation, the memory and the earlier 
   assert.doesNotMatch(bare, /あなたの記憶|ここまでの会話/);
 });
 
-function createConversationHarness() {
+function createConversationHarness(holdMaxMs?: number) {
   const fake = createFakeLive();
   const logs: string[] = [];
   const recorded: Array<{ role: string; speaker: string; text: string }> = [];
@@ -431,6 +431,7 @@ function createConversationHarness() {
     onPlayingChange: (value) => playing.push(value),
     log: (tag, message) => logs.push(`${tag} ${message}`),
     connect: fake.connect,
+    ...(holdMaxMs === undefined ? {} : { holdMaxMs }),
   });
   return { fake, logs, recorded, played, playing, conversation, stops: () => stops };
 }
@@ -532,6 +533,13 @@ test("live conversation never plays the sound of a reply that has no words", asy
     [52_800, "..."],
     [4_800, "\u200b"],
     [4_800, ""],
+    // The model naming its silence, in whatever language, is not a reply either.
+    [52_800, "নীরব"],
+    [52_800, "（無言）"],
+    [52_800, "沈"],
+    [52_800, "(Silence)"],
+    // Audio arrives much faster than it plays: its length alone never lets it through.
+    [86_400, ""],
   ] as const) {
     server.onmessage(audioMessage(bytes));
     if (text !== "") {
@@ -544,7 +552,7 @@ test("live conversation never plays the sound of a reply that has no words", asy
   assert.equal(played.length, 0);
   assert.deepEqual(playing, []);
   assert.deepEqual(recorded, []);
-  assert.equal(logs.filter((line) => line.startsWith("SKIP (no reply")).length, 3);
+  assert.equal(logs.filter((line) => line.startsWith("SKIP (no reply")).length, 8);
   assert.equal(logs.filter((line) => line.startsWith("REPLY")).length, 0);
 
   // The reply after them is played as usual.
@@ -574,22 +582,47 @@ test("live conversation plays a short reply whose words come after all of its so
   conversation.stop();
 });
 
-test("live conversation stops holding a reply back once it is too long to be a stray sound", async () => {
-  const { fake, logs, played, conversation } = createConversationHarness();
+test("live conversation holds a wordless reply by the clock, and lets a long one through", async () => {
+  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const { fake, logs, played, conversation } = createConversationHarness(30);
   await settle();
   const server = fake.connections[0]!.callbacks;
-  // 0.5 seconds at a time, with no text at all.
-  server.onmessage(audioMessage(24_000));
+
+  // All of it has arrived without a word: it waits for the end of its turn however long that takes.
+  server.onmessage(audioMessage(86_400));
+  server.onmessage({ serverContent: { generationComplete: true } });
+  await wait(60);
+  assert.equal(played.length, 0);
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await settle();
+  assert.equal(played.length, 0);
+  assert.equal(logs.filter((line) => line.startsWith("SKIP (no reply")).length, 1);
+
+  // Still arriving when the time is up: a long reply, played even without its text.
   server.onmessage(audioMessage(24_000));
   await settle();
   assert.equal(played.length, 0);
-  server.onmessage(audioMessage(24_000));
-  await settle();
+  await wait(60);
   assert.equal(played.length, 1);
   assert.ok(logs.some((line) => /^SPEAK started held=\d+\.\d\ds \(long\)$/.test(line)));
-  assert.equal(saysSomething("…。 \u200b"), false);
-  assert.equal(saysSomething("4"), true);
+  server.onmessage({ serverContent: { turnComplete: true } });
+
+  // The timer of a reply that was dropped or played does nothing later.
+  server.onmessage(audioMessage(4_800));
+  server.onmessage(wordsMessage("..."));
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await wait(60);
+  assert.equal(played.length, 1);
   conversation.stop();
+});
+
+test("only the letters the AI talks in count as words, and a word for silence does not", () => {
+  for (const text of ["…。 \u200b", "নীরব", "無言", "（沈黙）", "無", "Silence.", "sil", "no reply", "٣"]) {
+    assert.equal(saysSomething(text), false, text);
+  }
+  for (const text of ["うん", "ノア", "無理だよ", "沈黙は金だね", "4", "OK", "silence is golden", "無言で行くね"]) {
+    assert.equal(saysSomething(text), true, text);
+  }
 });
 
 test("voice mode defaults to the pipeline and rejects unknown values", () => {
