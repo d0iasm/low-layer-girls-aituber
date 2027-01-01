@@ -53,6 +53,8 @@ export interface VoiceLoggerOptions {
   resolveSpeakerName: (userId: string) => string | undefined;
   shouldIgnoreUser?: (userId: string) => boolean;
   onAudioFrame?: (peak: number, timestampMs: number) => void;
+  /** Every decoded frame of every person (48kHz mono PCM16), as it arrives. */
+  onPcmFrame?: (userId: string, pcm48kMono: Buffer) => void;
   onUtterance?: (utterance: CapturedUtterance) => void;
   maxUtterancePcmBytes?: number;
   writeLine?: (line: string) => void;
@@ -261,6 +263,7 @@ export function attachVoiceLogger(
         pcmBytes += pcm.length;
         if (pcm.length > 0) {
           options.onAudioFrame?.(framePeak, now().getTime());
+          options.onPcmFrame?.(userId, pcm);
         }
         if (onUtterance && pcm.length > 0) {
           segmentChunks.push(pcm);

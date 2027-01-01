@@ -27,6 +27,7 @@ import {
   DEFAULT_TTS_LEAD_IN_MS,
   DEFAULT_TTS_VOLUME_PERCENT,
 } from "./speaker.js";
+import { DEFAULT_GEMINI_LIVE_MODEL } from "./liveSession.js";
 import { DEFAULT_GEMINI_LANGUAGE_CODES, DEFAULT_GEMINI_MODEL } from "./transcriber.js";
 import {
   DEFAULT_VOICE_BARGE_IN_MS,
@@ -44,6 +45,17 @@ export interface AppConfig {
   discordChatChannelIds: string[];
   autoJoinVoice: boolean;
   geminiApiKey: string;
+  /**
+   * How the AI talks: "pipeline" transcribes, decides on a reply in text and synthesizes it;
+   * "live" sends the voices to the Gemini Live API and plays the voice it answers with.
+   */
+  voiceMode: VoiceMode;
+  /** Model of the "live" voice mode. */
+  geminiLiveModel: string;
+  /** Lets the live model stay silent when it is not spoken to (only some models take it). */
+  geminiLiveProactiveAudio: boolean;
+  /** The rules the live model talks by; it takes the place of the reply prompt there. */
+  livePromptPath: string;
   geminiModel: string;
   geminiReplyModel: string;
   geminiTtsModel: string;
@@ -89,6 +101,20 @@ export interface AppConfig {
   debugWebPort: number;
   /** VRM model shown in the debug web view. */
   avatarVrmPath: string;
+}
+
+export type VoiceMode = "pipeline" | "live";
+export const DEFAULT_LIVE_PROMPT_PATH = "prompts/live.md";
+
+export function parseVoiceMode(raw: string | undefined): VoiceMode {
+  const value = raw?.trim().toLowerCase() ?? "";
+  if (value === "" || value === "pipeline") {
+    return "pipeline";
+  }
+  if (value === "live") {
+    return "live";
+  }
+  throw new Error('Invalid VOICE_MODE. Expected "pipeline" or "live".');
 }
 
 const DEFAULT_SILENCE_TIMEOUT_MS = 500;
@@ -266,6 +292,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       .filter((entry) => entry.length > 0),
     autoJoinVoice,
     geminiApiKey: env.GEMINI_API_KEY!.trim(),
+    voiceMode: parseVoiceMode(env.VOICE_MODE),
+    geminiLiveModel: env.GEMINI_LIVE_MODEL?.trim() || DEFAULT_GEMINI_LIVE_MODEL,
+    geminiLiveProactiveAudio: ["true", "1"].includes(
+      env.GEMINI_LIVE_PROACTIVE_AUDIO?.trim().toLowerCase() ?? "",
+    ),
+    livePromptPath: env.LIVE_PROMPT_PATH?.trim() || DEFAULT_LIVE_PROMPT_PATH,
     geminiModel: model && model.length > 0 ? model : DEFAULT_GEMINI_MODEL,
     geminiReplyModel:
       replyModel && replyModel.length > 0 ? replyModel : DEFAULT_GEMINI_REPLY_MODEL,

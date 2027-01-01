@@ -52,15 +52,14 @@ import {
   type ConversationEvent,
   parseAttachmentNotes,
   type BrowseOutcome,
-  type ConversationResponder,
 } from "./responder.js";
 import {
   createDiscordAudioPlayback,
   createGeminiSpeechSynthesizer,
   createVoiceSpeaker,
-  type VoiceSpeaker,
 } from "./speaker.js";
 import { createCatchphraseLimiter } from "./catchphrase.js";
+import { createLiveConversation } from "./liveConversation.js";
 import {
   createConversationMemory,
   createGeminiMemoryConsolidator,
@@ -206,10 +205,8 @@ interface ActiveVoiceSession {
   channelName: string;
   connection: VoiceConnection;
   logger: VoiceLoggerHandle;
-  responder: ConversationResponder;
-  speaker: VoiceSpeaker;
-  stopFloor: () => void;
-  disposePlayback: () => void;
+  /** Stops whatever listens, answers and plays in this session (either voice mode). */
+  stopConversation: () => void;
   abortController: AbortController;
 }
 
@@ -406,6 +403,15 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
   const log = createLogger(config, (tag, line) => chatLogger.push(tag, line));
   const characterPrompt = loadCharacterPrompt(config.characterPromptPath);
   const systemPrompt = loadSystemPrompt(config.characterPromptPath, config.replyPromptPath);
+  // Read at startup, so a missing file stops the bot here and not at the first join.
+  const livePrompt =
+    config.voiceMode === "live" ? readRequiredPromptFile(config.livePromptPath, "Live prompt") : "";
+  log(
+    "BOT",
+    config.voiceMode === "live"
+      ? `voice mode: live (${config.geminiLiveModel}${config.geminiLiveProactiveAudio ? ", proactive audio" : ""})`
+      : "voice mode: pipeline (transcribe, reply, synthesize)",
+  );
   // One limiter for the process, so leaving and joining the voice channel does not reset it.
   const catchphrase = createCatchphraseLimiter();
   // One memory for the process: it outlives the voice sessions, and the restarts through its files.
@@ -878,10 +884,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     activeSession = null;
     memory?.setPresence(false);
     session.abortController.abort();
-    session.responder.stop();
-    session.stopFloor();
-    session.speaker.stop();
-    session.disposePlayback();
+    session.stopConversation();
     session.logger.stop();
     if (session.connection.state.status !== VoiceConnectionStatus.Destroyed) {
       session.connection.destroy();
@@ -953,6 +956,148 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
     const playback = createDiscordAudioPlayback(connection, (error) => {
       log("ERROR", `audio player error: ${error.message}`);
     });
+    const shouldIgnoreUser = (userId: string): boolean => {
+      if (userId === client.user?.id) {
+        return true;
+      }
+      return guild.members.cache.get(userId)?.user.bot ?? false;
+    };
+    const resolveSpeakerName = (userId: string): string | undefined => {
+      const mapped = config.speakerMap.get(userId);
+      if (mapped) {
+        return mapped;
+      }
+      const cachedMember = guild.members.cache.get(userId);
+      return cachedMember?.displayName ?? client.users.cache.get(userId)?.username;
+    };
+
+    /** The part of joining that both voice modes share, once the session's parts exist. */
+    const finishJoin = (
+      logger: VoiceLoggerHandle,
+      stopConversation: () => void,
+    ): { ok: true; canSpeak: boolean } => {
+      memory?.setPresence(true);
+      activeSession = {
+        guildId: guild.id,
+        channelId: channel.id,
+        channelName: channel.name,
+        connection,
+        logger,
+        stopConversation,
+        abortController,
+      };
+
+      connection.on(VoiceConnectionStatus.Disconnected, async () => {
+        if (activeSession?.connection !== connection) {
+          return;
+        }
+        try {
+          await Promise.race([
+            entersState(connection, VoiceConnectionStatus.Signalling, VOICE_RECONNECT_TIMEOUT_MS),
+            entersState(connection, VoiceConnectionStatus.Connecting, VOICE_RECONNECT_TIMEOUT_MS),
+          ]);
+        } catch {
+          if (activeSession?.connection === connection) {
+            leaveSession("disconnected");
+          }
+        }
+      });
+
+      connection.on(VoiceConnectionStatus.Destroyed, () => {
+        if (activeSession?.connection === connection) {
+          leaveSession("destroyed");
+        }
+      });
+
+      const canSpeak = guild.members.me?.permissionsIn(channel).has(PermissionFlagsBits.Speak) ?? true;
+      if (!canSpeak) {
+        log("WARN", `missing Speak permission in channel="${channel.name}" (${channel.id})`);
+      }
+
+      lastVoiceLogChannel = channel;
+      log("VOICE", `joined channel="${channel.name}" (${channel.id}) reason=${reason}`);
+      if (!config.discordLogChannelId) {
+        chatLogger.notifyReady();
+      }
+      return { ok: true, canSpeak };
+    };
+
+    if (config.voiceMode === "live") {
+      // The Live API hears when a person starts and stops, and answers in its own voice. This
+      // side mixes the voices into one stream, plays the answer, and keeps the text of both.
+      let cutPlayback = (): boolean => false;
+      const liveFloor = createVoiceFloorDetector({
+        bargeInMs: config.voiceBargeInMs,
+        onBargeIn: () => {
+          // The server stops a reply it is still generating; one it has already sent in full
+          // is only playing here, so it is stopped here.
+          if (cutPlayback()) {
+            log("BARGE", "yielded to speaker (stopped the playback)");
+          }
+        },
+      });
+      const live = createLiveConversation({
+        apiKey: config.geminiApiKey,
+        model: config.geminiLiveModel,
+        voice: config.geminiTtsVoice,
+        proactiveAudio: config.geminiLiveProactiveAudio,
+        characterPrompt,
+        livePrompt,
+        volume: config.ttsVolumePercent / 100,
+        leadInMs: config.ttsLeadInMs,
+        playPcm: (pcm, signal) => playback.playPcm(pcm, signal),
+        stopPlayback: () => playback.stop(),
+        getParticipants: () =>
+          [...guild.voiceStates.cache.values()]
+            .filter(
+              (state) =>
+                state.channelId === (activeSession?.channelId ?? channel.id) &&
+                !shouldIgnoreUser(state.id),
+            )
+            .map((state) => resolveSpeakerName(state.id) ?? state.id),
+        resolveSpeakerName: (userId) => resolveSpeakerName(userId) ?? userId,
+        ...(memory ? { memory } : {}),
+        ...(options.restartEvent ? { eventText: options.restartEvent.text } : {}),
+        ...(avatarFeed
+          ? {
+              observeSpeech: () =>
+                createMouthObserver({
+                  feed: avatarFeed,
+                  leadInMs: config.ttsLeadInMs,
+                  ...(asmStream ? { asm: asmStream } : {}),
+                  getPositionMs: () => playback.positionMs(),
+                  gain: config.ttsVolumePercent > 0 ? 100 / config.ttsVolumePercent : 1,
+                }),
+            }
+          : {}),
+        onPlayingChange: (playing) => {
+          liveFloor.setPlaying(playing);
+        },
+        log,
+      });
+      cutPlayback = () => live.cutPlayback();
+      ignoreUnreadablePackets(connection.receiver);
+      const liveLogger = attachVoiceLogger(connection.receiver, {
+        silenceTimeoutMs: config.silenceTimeoutMs,
+        writeLine: (line) => {
+          console.log(redactConfigValues(line, config));
+        },
+        onAudioFrame: (peak, timestampMs) => {
+          liveFloor.recordFrame(peak, timestampMs);
+        },
+        onPcmFrame: (userId, pcm) => {
+          live.pushPcm(userId, pcm);
+        },
+        shouldIgnoreUser,
+        resolveSpeakerName,
+      });
+      return finishJoin(liveLogger, () => {
+        live.stop();
+        liveFloor.stop();
+        playback.dispose();
+      });
+    }
+
     let handleSustainedVoice = (): void => {};
     let playbackCount = 0;
     let playbackId: number | null = null;
@@ -1054,7 +1199,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       ...(options.claudeRequests ? { claudeRequests: options.claudeRequests } : {}),
       onFileRequest: (request, conversation) => {
         handleFileRequest(request, conversation, () => {
-          if (activeSession?.speaker === speaker) {
+          if (activeSession?.connection === connection) {
             speaker.speak(FILE_POST_FAILED_LINE);
           }
         });
@@ -1189,20 +1334,8 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
             inFlightTranscriptions -= 1;
           });
       },
-      shouldIgnoreUser: (userId) => {
-        if (userId === client.user?.id) {
-          return true;
-        }
-        return guild.members.cache.get(userId)?.user.bot ?? false;
-      },
-      resolveSpeakerName: (userId) => {
-        const mapped = config.speakerMap.get(userId);
-        if (mapped) {
-          return mapped;
-        }
-        const cachedMember = guild.members.cache.get(userId);
-        return cachedMember?.displayName ?? client.users.cache.get(userId)?.username;
-      },
+      shouldIgnoreUser,
+      resolveSpeakerName,
     });
 
     // Laughter is as loud and as long as speech, so only what was said tells them apart.
@@ -1224,53 +1357,12 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
       void bargeInConfirmer.handleSustainedVoice();
     };
 
-    memory?.setPresence(true);
-    activeSession = {
-      guildId: guild.id,
-      channelId: channel.id,
-      channelName: channel.name,
-      connection,
-      logger,
-      responder,
-      speaker,
-      stopFloor: () => floorDetector.stop(),
-      disposePlayback: () => playback.dispose(),
-      abortController,
-    };
-
-    connection.on(VoiceConnectionStatus.Disconnected, async () => {
-      if (activeSession?.connection !== connection) {
-        return;
-      }
-      try {
-        await Promise.race([
-          entersState(connection, VoiceConnectionStatus.Signalling, VOICE_RECONNECT_TIMEOUT_MS),
-          entersState(connection, VoiceConnectionStatus.Connecting, VOICE_RECONNECT_TIMEOUT_MS),
-        ]);
-      } catch {
-        if (activeSession?.connection === connection) {
-          leaveSession("disconnected");
-        }
-      }
+    return finishJoin(logger, () => {
+      responder.stop();
+      floorDetector.stop();
+      speaker.stop();
+      playback.dispose();
     });
-
-    connection.on(VoiceConnectionStatus.Destroyed, () => {
-      if (activeSession?.connection === connection) {
-        leaveSession("destroyed");
-      }
-    });
-
-    const canSpeak = guild.members.me?.permissionsIn(channel).has(PermissionFlagsBits.Speak) ?? true;
-    if (!canSpeak) {
-      log("WARN", `missing Speak permission in channel="${channel.name}" (${channel.id})`);
-    }
-
-    lastVoiceLogChannel = channel;
-    log("VOICE", `joined channel="${channel.name}" (${channel.id}) reason=${reason}`);
-    if (!config.discordLogChannelId) {
-      chatLogger.notifyReady();
-    }
-    return { ok: true, canSpeak };
   };
 
   const tryAutoJoin = async (guild: Guild, reason: string): Promise<void> => {
