@@ -65,6 +65,17 @@ const states = [];
   await page.close();
 }
 fs.writeFileSync(`${out}/states.json`, JSON.stringify(states));
+// How much the width of a hand as it is drawn changes from one frame to the next, at most.
+{
+  let most = [0, 0];
+  for (let n = 1; n < states.length; n++) {
+    for (const i of [0, 1]) {
+      const [before, now] = [states[n - 1].hands[i].wide, states[n].hands[i].wide];
+      if (before !== null && now !== null && Math.abs(now - before) > most[0]) most = [Math.abs(now - before), n];
+    }
+  }
+  console.log(`2d: the width of a hand changes by at most ${most[0].toFixed(2)} of its full width in a frame (at ${(most[1] / fps).toFixed(2)} s)`);
+}
 // While a hand is held up (the upper arm above level), its palm is to the viewer.
 {
   const raised = states.flatMap((state) => state.arms.map((arm, i) => [arm, state.hands[i]])).filter(([arm]) => arm[0] > 1.7);

@@ -34,9 +34,13 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 // (against the forearm, the hands of the sample avatars are 0.46 to 0.59, and that one 0.47);
 // `change`: over which part of the change from the hanging drawing of the arm to the held-out
 // one the hand of the hanging drawing gives way to this one, and `past`: how far past the end of
-// its cuff that drawing is let go unseen; `under`: how far before where the cuff begins the sleeve is drawn again over
+// its cuff that drawing is let go unseen;
+// `thin`: how wide the pictures from the side are, in parts of the width of the flat ones, which
+// are not made narrower than that; `quick`: how fast the hand turns to the way it should face
+// (a wrist does not turn over within a frame or two); the hand is made larger from its
+// fingertips, so that its wrist is nearer the cuff, as on the sample avatars. `under`: how far before where the cuff begins the sleeve is drawn again over
 // the hand, so that the hand comes out of the cuff.
-const HAND = { pictures: ["palm", "back", "side", "edge"], size: [72, 104], wrist: [36, 70], larger: 1.15, flat: [0.3, 0.5], under: 4, change: [0, 0.3], past: [1, 5] };
+const HAND = { pictures: ["palm", "back", "side", "edge"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: 0.4, flat: [0.28, 0.4], under: 4, change: [0, 0.15, 0.3], past: [1, 5], quick: 6 };
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
 const ARM_CHANGE = [0.32, 0.6];
 // and between these bends of the elbow, measured from how the arm hangs
@@ -87,6 +91,8 @@ const heading = (a, b) => Math.atan2(a[0] - b[0], b[1] - a[1]);
 // give the two bones of the arm their directions in space, so the same numbers pose a rigged 3D
 // figure (see scripts/avatar2d/compare/, where the sample avatars of avatar/samples/ are given the
 // same poses and compared). An arm at rest is the arm of the standing drawing, as it is drawn.
+// the most that the part of the forearm that is seen changes in a second
+const SHORT_RATE = 3;
 const ARM_REST = [0.28, 0, 0, 1, 1, 0];
 // How far before the place where the hand leaves the sleeve the cuff begins, in the units of
 // meta.json. From there on the sleeve and the hand keep their length when the forearm is seen
@@ -755,6 +761,11 @@ export class Avatar2DView {
         arm.speeds[i] += ((targets[i] - arm.angles[i]) * k ** 2 - arm.speeds[i] * 2 * k) * step;
         arm.angles[i] += arm.speeds[i] * step;
       }
+      // How much of the forearm is seen (see foreshortening) changes no faster than SHORT_RATE:
+      // the view that a raised arm widens can ask for much less or more of it from one frame
+      // to the next.
+      const wanted = this.shortWanted(arm);
+      arm.short = arm.short === undefined ? wanted : arm.short + Math.min(SHORT_RATE * step, Math.max(-SHORT_RATE * step, wanted - arm.short));
     }
   }
 
@@ -870,6 +881,13 @@ export class Avatar2DView {
    * a camera keeps their hands in the picture.
    */
   foreshortening(arm) {
+    // (it comes to that length at a pace an arm can move at: see moveArms; an arm that is held
+    // still has it at once)
+    if (arm.short === undefined || arm.speeds.every((speed) => speed === 0)) return this.shortWanted(arm);
+    return arm.short;
+  }
+
+  shortWanted(arm) {
     const { skin } = this;
     const [upper, fore, , short] = arm.angles;
     const wanted = Math.min(1, Math.max(0.4, short));
@@ -1575,6 +1593,12 @@ export class Avatar2DView {
       return result;
     };
     const lines = {};
+    for (const hand of this.hands) {
+      hand.wide = null;
+      // (whether the hand was drawn in the last picture, and is in this one)
+      hand.was = hand.now;
+      hand.now = false;
+    }
     for (const [name, kind, i] of ARM_DRAWINGS) {
       const layer = this.layers[name];
       // One drawing is always there in full, so the arm is never seen through: the held-out one
@@ -1616,8 +1640,10 @@ export class Avatar2DView {
         return [x, y];
       };
       // (the hand of the hanging drawing gives way to the hand that is a part of its own early in the change)
+      // (this one is there in full before that one goes, so that nothing is seen through a hand)
       const handIn = smooth(HAND.change[0], HAND.change[1], change[i]);
-      if (kind === "out") this.placeHand(i, layer, handIn, now, (positions, k, x, y) => place(positions, k, x, y, shoulderY));
+      const handOut = smooth(HAND.change[1], HAND.change[2], change[i]);
+      if (kind === "out") this.placeHand(i, layer, handIn, delta, now, (positions, k, x, y) => place(positions, k, x, y, shoulderY));
       for (let k = 0; k < rest.length; k += 2) {
         const index = k >> 1;
         const [x, y] = now(rest, weights, index);
@@ -1651,7 +1677,7 @@ export class Avatar2DView {
           const below = weights.shoulderAcross[index];
           if (below > WEB.lower[0]) shown *= 1 - webs[i][2] * (1 - smooth(WEB.fade[0] * webs[i][3], WEB.fade[1] * webs[i][3], weights.shoulderAlong[index])) * smooth(WEB.lower[0], WEB.lower[1], below);
         }
-        if (kind === "down" && handIn > 0) shown *= 1 - handIn * smooth(layer.cuff + HAND.past[0], layer.cuff + HAND.past[1], weights.foreAlong[index]);
+        if (kind === "down" && handOut > 0) shown *= 1 - handOut * smooth(layer.cuff + HAND.past[0], layer.cuff + HAND.past[1], weights.foreAlong[index]);
         layer.seen[index] = shown;
         place(positions, k, x, y, shoulderY);
       }
@@ -1667,7 +1693,7 @@ export class Avatar2DView {
    * Puts the hand of an arm at the end of its held-out drawing (see HAND). `opacity` is how much
    * of it is seen, `now` gives where a point of that drawing is, `place` puts a point in the view.
    */
-  placeHand(i, layer, opacity, now, place) {
+  placeHand(i, layer, opacity, delta, now, place) {
     const hand = this.hands[i];
     const { rest, weights, length } = layer.hand;
     const wrist = now(rest, weights, 0);
@@ -1676,7 +1702,15 @@ export class Avatar2DView {
     const along = [(tip[0] - wrist[0]) / reach, (tip[1] - wrist[1]) / reach];
     const across = [along[1], -along[0]];
     // the ways the palm and the thumb face, as they are seen in the picture
-    const turned = this.handTurn(this.arms[i]);
+    // (the hand comes round to them at its own pace; an arm that is held still has it there at once)
+    const wanted = this.handTurn(this.arms[i]);
+    // (as has a hand that was not there in the last picture)
+    const still = !(delta > 0) || !hand.turned || !hand.was || this.arms[i].speeds.every((speed) => speed === 0);
+    hand.now = true;
+    const near = still ? 1 : 1 - Math.exp(-delta * HAND.quick);
+    hand.turned ??= { palm: [...wanted.palm], thumb: [...wanted.thumb] };
+    for (const part of ["palm", "thumb"]) hand.turned[part] = hand.turned[part].map((value, n) => value + (wanted[part][n] - value) * near);
+    const turned = hand.turned;
     const seen = (v) => (i === 0 ? -v[0] : v[0]) * across[0] - v[1] * across[1];
     const thumb = seen(turned.thumb);
     const palm = seen(turned.palm);
@@ -1689,15 +1723,18 @@ export class Avatar2DView {
     const put = (quad, wide) => {
       for (let corner = 0; corner < 4; corner++) {
         const x = ((corner & 1) * HAND.size[0] - HAND.wrist[0]) * wide * HAND.larger;
-        const y = ((HAND.wrist[1] - (corner >> 1) * HAND.size[1]) * HAND.larger * reach) / length;
+        const y = (((HAND.wrist[1] - (corner >> 1) * HAND.size[1]) * HAND.larger - (HAND.larger - 1) * length) * reach) / length;
         place(quad.positions, 2 * corner, wrist[0] + across[0] * x + along[0] * y, wrist[1] + across[1] * x + along[1] * y);
       }
     };
     hand.flat.texture = hand.pictures[turned.palm[2] >= 0 ? "palm" : "back"];
-    hand.flat.opacity = opacity * Math.min(1, 2 * flat);
-    put(hand.flat, thumb);
+    // (the picture from the side is there in full under the flat one until that is)
+    hand.flat.opacity = opacity * flat;
+    // how wide the hand is drawn, in parts of the width of the flat pictures
+    hand.wide = Math.max(HAND.thin, Math.abs(thumb));
+    put(hand.flat, (thumb < 0 ? -1 : 1) * hand.wide);
     hand.thin.texture = hand.pictures[fromThumb ? "side" : "edge"];
-    hand.thin.opacity = opacity * Math.min(1, 2 - 2 * flat);
+    hand.thin.opacity = flat < 1 ? opacity : 0;
     put(hand.thin, fromThumb ? -hand.facing : hand.facing);
   }
 
