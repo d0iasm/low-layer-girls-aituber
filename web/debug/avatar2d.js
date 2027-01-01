@@ -157,7 +157,7 @@ const SHOULDER_DROP = [1.45, 0.5];
 // `merge`: how far inside the side of the body the under side of the sleeve has gone unseen,
 // `lower`: from how far under the line of the arm, and `near`: up to which parts of the
 // length of the upper arm from the shoulder.
-const ROOM = { wide: 32, least: 0.38, step: 4, headings: [1.45, 1.0], straight: [0.2, 0.5], merge: 14, lower: [2, 14], near: [0.5, 0.85], early: 0.2, over: 5 };
+const ROOM = { wide: 32, least: 0.38, step: 4, headings: [1.45, 1.0], straight: [0.2, 0.5], merge: 14, lower: [2, 14], near: [0.5, 0.85], early: 0.2, over: 5, past: 30 };
 // How far toward the body the end of a level or raised sleeve is taken, and where along the arm
 // from the shoulder that ends.
 const RISE_IN = 30;
@@ -1639,8 +1639,10 @@ export class Avatar2DView {
           const room = set.room[here] + (set.room[here + 1] - set.room[here]) * (at - here);
           // (and a little way in over the body, so that no background shows between them)
           const keep = Math.max(ROOM.least, Math.min(1, (room + ROOM.over) / ROOM.wide));
-          // (the forearm of a bent arm is not beside the body as the upper arm is)
-          const part = along > set.part.upperLength ? set.forearmFits : 1;
+          // (The forearm of a bent arm is not beside the body as the upper arm is. It comes to its
+          // own measure over a stretch past the elbow, ROOM.past: changed at the elbow, the under
+          // edge of the sleeve has a step there, which is seen where it meets the body.)
+          const part = 1 + (set.forearmFits - 1) * smooth(0, ROOM.past, along - set.part.upperLength);
           const less = -above * (1 - keep) * set.fit * part * smooth(-70, -20, along);
           x -= set.downAxis[0] * less;
           y -= set.downAxis[1] * less;
