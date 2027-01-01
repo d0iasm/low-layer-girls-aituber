@@ -196,6 +196,49 @@ function loadImage(url) {
   });
 }
 
+// How much of the turn of the hand comes from the hinge of the elbow, by the sine of its bend:
+// below the first the elbow is as good as straight and its hinge has no direction of its own.
+const HINGE_FROM = [0.3, 0.6];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit3 = (a) => { const long = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / long, a[1] / long, a[2] / long]; };
+// (the part of a that is square to the unit vector b)
+const square = (a, b) => { const along = dot(a, b); return unit3([a[0] - b[0] * along, a[1] - b[1] * along, a[2] - b[2] * along]); };
+/**
+ * How an arm is turned in space, from its numbers: the headings of the upper arm and the forearm,
+ * (the turn of the hand in the picture, not used here,) how much of the forearm and of the upper
+ * arm is seen, and how far the forearm is turned about itself (radians; + is supination, which
+ * turns the palm of a forearm held out in front upward, - is pronation). The vectors are [toward the outside of that
+ * arm, up, toward the viewer], the same for both arms.
+ *
+ * The elbow is a hinge, and in the T-pose (palms down) it bends toward the viewer. So the axis
+ * of the hinge is square to the upper arm and the forearm, the palm faces along it, and the
+ * upper arm is turned about itself as far as that takes. An arm that is nearly straight has no
+ * such axis: it takes the one of an arm raised sideways without a turn (palm down when level,
+ * toward the body when it hangs), and the two are mixed by the bend of the elbow (HINGE_FROM).
+ * The sample avatars of scripts/avatar2d/compare/ are posed by the same rule.
+ */
+export const armTurn = ([upper, fore, , foreSeen = 1, upperSeen = 1, supination = 0]) => {
+  const us = Math.min(1, Math.max(0.05, upperSeen));
+  const fs = Math.min(1, Math.max(0.05, foreSeen));
+  const u = [Math.sin(upper) * us, -Math.cos(upper) * us, Math.sqrt(1 - us * us)];
+  const f = [Math.sin(fore) * fs, -Math.cos(fore) * fs, Math.sqrt(1 - fs * fs)];
+  const plain = square([-Math.cos(upper), -Math.sin(upper), 0], u);
+  const bent = cross(u, f);
+  const bend = Math.hypot(bent[0], bent[1], bent[2]);
+  const much = smooth(HINGE_FROM[0], HINGE_FROM[1], bend);
+  const hinge = square(bend > 1e-6 ? [plain[0] * (1 - much) + (bent[0] / bend) * much, plain[1] * (1 - much) + (bent[1] / bend) * much, plain[2] * (1 - much) + (bent[2] / bend) * much] : plain, u);
+  // the hand: the palm faces along the hinge, the thumb is square to it and to the fingers
+  const flat = square(hinge, f);
+  const side = cross(flat, f);
+  const cos = Math.cos(-supination);
+  const sin = Math.sin(-supination);
+  // (turned about the forearm: the two are square to it, so they only turn into each other)
+  const palm = [flat[0] * cos - side[0] * sin, flat[1] * cos - side[1] * sin, flat[2] * cos - side[2] * sin];
+  const thumb = [side[0] * cos + flat[0] * sin, side[1] * cos + flat[1] * sin, side[2] * cos + flat[2] * sin];
+  return { upper: u, fore: f, hinge, palm, thumb };
+};
+
 export class Avatar2DView {
   /** @param {HTMLCanvasElement} canvas @param {string} assets URL of the folder with the parts */
   constructor(canvas, assets = "avatar2d/") {

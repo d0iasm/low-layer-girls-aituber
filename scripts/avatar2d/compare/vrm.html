@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import { armTurn } from "/avatar2d.js";
 
 const query = new URLSearchParams(location.search);
 const width = Number(query.get("w") ?? 460);
@@ -43,33 +44,38 @@ window.setView = (middle, top, wide) => {
 };
 window.setView(0, -238, 460);
 
-// Each bone is pointed in a direction in space, from how it lies in the T-pose.
-const rest = {};
-for (const side of ["left", "right"]) {
-  for (const [name, child] of [["Shoulder", "UpperArm"], ["UpperArm", "LowerArm"], ["LowerArm", "Hand"]]) rest[side + name] = bone(side + child).position.clone().normalize();
-}
-const aim = (name, direction) => {
+// The arms are posed by the rule of avatar2d.js (armTurn): the bones point as the numbers of the
+// 2D avatar say, the elbow bends as a hinge, and the forearm is turned about itself by the sixth
+// number. Each bone is given its turn from the T-pose, as seen by the viewer.
+const sceneTurn = vrm.scene.getWorldQuaternion(new THREE.Quaternion());
+const setTurn = (name, turn) => {
   const node = bone(name);
   node.parent.updateWorldMatrix(true, false);
-  const local = direction.clone().applyQuaternion(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();
-  node.quaternion.setFromUnitVectors(rest[name], local);
+  node.quaternion.copy(node.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(turn.clone().multiply(sceneTurn)));
   node.updateWorldMatrix(false, false);
 };
-// How much of the lift of the arm above a third of the way to level the collarbone takes.
+// The turn that takes the left arm of the T-pose (out to +x, palm down, thumb toward the viewer)
+// to a bone along `along` with its palm facing `palm`; for the right arm, its mirror image.
+const turnTo = (along, palm, sign) => {
+  const x = new THREE.Vector3(...along).normalize();
+  const down = new THREE.Vector3(...palm).addScaledVector(x, -new THREE.Vector3(...palm).dot(x)).normalize();
+  const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, down.clone().negate(), new THREE.Vector3().crossVectors(down, x)));
+  return sign > 0 ? turn : new THREE.Quaternion(turn.x, -turn.y, -turn.z, turn.w);
+};
+// How much of the lift of the arm above a third of the way to level the collarbone takes (it
+// is turned up by that from how it lies at rest).
 const GIRDLE = 0.22;
-// The five numbers of an arm, as avatar2d.js has them: the headings of the upper arm and the
-// forearm from straight down toward the outside, the turn of the hand (not used here), and how
-// much of the forearm and of the upper arm is seen from the front.
 window.setArms = (right, left) => {
+  vrm.humanoid.resetNormalizedPose();
   for (const [side, numbers, sign] of [["right", right, -1], ["left", left, 1]]) {
-    const [upper, fore, , foreSeen, upperSeen = 1] = numbers;
-    const lift = Math.max(0, upper - 0.5) * GIRDLE;
-    aim(`${side}Shoulder`, new THREE.Vector3(sign * Math.cos(lift), Math.sin(lift), 0));
-    const u = Math.min(1, Math.max(0.05, upperSeen));
-    aim(`${side}UpperArm`, new THREE.Vector3(sign * Math.sin(upper) * u, -Math.cos(upper) * u, Math.sqrt(1 - u * u)));
-    const f = Math.min(1, Math.max(0.05, foreSeen));
-    aim(`${side}LowerArm`, new THREE.Vector3(sign * Math.sin(fore) * f, -Math.cos(fore) * f, Math.sqrt(1 - f * f)));
+    const turned = armTurn(numbers);
+    const lift = Math.max(0, numbers[0] - 0.5) * GIRDLE;
+    setTurn(`${side}Shoulder`, turnTo([Math.cos(lift), Math.sin(lift), 0], [Math.sin(lift), -Math.cos(lift), 0], sign));
+    setTurn(`${side}UpperArm`, turnTo(turned.upper, turned.hinge, sign));
+    setTurn(`${side}LowerArm`, turnTo(turned.fore, turned.palm, sign));
+    setTurn(`${side}Hand`, turnTo(turned.fore, turned.palm, sign));
   }
+  vrm.humanoid.update();
 };
 // lets time pass, for the springs in the hair and the clothes
 window.settle = (steps = 60, seconds = 1 / 60) => { for (let i = 0; i < steps; i++) vrm.update(seconds); };
