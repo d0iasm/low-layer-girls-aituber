@@ -25,7 +25,7 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 // is shown while the arm hangs, and the held-out one once the upper arm is raised or the elbow
 // bends; between these headings of the upper arm one changes into the other.
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
-const ARM_CHANGE = [0.62, 1.08];
+const ARM_CHANGE = [0.32, 0.6];
 // and between these bends of the elbow, measured from how the arm hangs
 const BEND_CHANGE = [0.25, 0.9];
 // Where the edges of the arm are measured while it changes: steps along the arm, in the units of
@@ -100,8 +100,21 @@ const ELBOW_POINT = 1.18;
 const ELBOW_ROUND = 3;
 // how much of the cloth above the joint of the shoulder is drawn in when the held-out arm hangs
 const SHOULDER_DRAW = 0.25;
-// and how much of the cloth under the arm
-const UNDER_DRAW = 0.62;
+// (between these headings of the upper arm: none of it above the first, all of it below the second)
+const SHOULDER_DROP = [0.9, 0.45];
+// The sleeve is a tube whose width does not change with the heading of the arm (on the sample
+// avatars the sleeve of the upper arm is as wide with the arm hanging as with it level: see
+// scripts/avatar2d/compare/arm_widths.mjs). What changes is how much room there is beside the
+// body: where the under side of the sleeve of a lowered arm would lie over the body, it is
+// drawn in to the side of the body, and no farther. `wide`: how far under the line of the arm
+// the sleeve of the held-out drawing reaches; `least`: the least part of it that is left where
+// there is no room at all; `step`: how far apart along the arm the room is looked up;
+// `headings`: above the first heading of the upper arm nothing is drawn in, below the second
+// all of it; `straight`: the bends of the elbow between which the forearm stops taking part.
+// `merge`: how far inside the side of the body the under side of the sleeve has gone unseen,
+// `lower`: from how far under the line of the arm, and `near`: up to which parts of the
+// length of the upper arm from the shoulder.
+const ROOM = { wide: 32, least: 0.38, step: 4, headings: [1.45, 1.0], straight: [0.2, 0.5], merge: 14, lower: [2, 14], near: [0.5, 0.85] };
 // How far toward the body the end of a level or raised sleeve is taken, and where along the arm
 // from the shoulder that ends.
 const RISE_IN = 30;
@@ -665,6 +678,67 @@ export class Avatar2DView {
     return reach - Math.min(Math.max(0, reach), sleeve) * (1 - short) - Math.max(0, reach - cuff) * (1 - Math.sqrt(short));
   }
 
+  /**
+   * How far under the line of a straight arm at this heading the side of the body is, for each
+   * step of ROOM.step along the arm from the shoulder joint (0 where the line itself is over the
+   * body, ROOM.wide where the body is farther than the sleeve reaches). The body is taken as it
+   * is drawn, from its picture.
+   */
+  roomBeside(part, heading) {
+    if (!this.bodyEdge) {
+      // how far from the middle of the figure the body reaches at each height (the narrower side)
+      const image = this.images.body;
+      const box = this.meta.parts.body;
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0);
+      const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const rows = Math.ceil(box.h);
+      const reach = new Float32Array(rows);
+      for (let row = 0; row < rows; row++) {
+        const y = Math.min(canvas.height - 1, Math.round((row * canvas.height) / box.h));
+        let left = 0;
+        while (left < canvas.width && data[4 * (y * canvas.width + left) + 3] < 128) left++;
+        let right = canvas.width - 1;
+        while (right > left && data[4 * (y * canvas.width + right) + 3] < 128) right--;
+        const from = box.x + (left * box.w) / canvas.width;
+        const to = box.x + (right * box.w) / canvas.width;
+        reach[row] = left >= canvas.width ? 0 : Math.min(this.rig.center - from, to - this.rig.center);
+      }
+      this.bodyEdge = { top: box.y, reach };
+    }
+    const { top, reach } = this.bodyEdge;
+    const inside = (side, y) => {
+      const row = Math.round(y - top);
+      return row >= 0 && row < reach.length && side < reach[row];
+    };
+    const sin = Math.sin(heading);
+    const cos = Math.cos(heading);
+    const from = this.rig.center - part.shoulder[0];
+    const count = Math.ceil((part.upperLength + part.foreLength) / ROOM.step) + 2;
+    const room = new Float32Array(count);
+    for (let n = 0; n < count; n++) {
+      // (out from the middle and down; under the arm is toward the middle and down)
+      const side = from + n * ROOM.step * sin;
+      const y = part.shoulder[1] + n * ROOM.step * cos;
+      let far = 0;
+      while (far < ROOM.wide && !inside(side - far * cos, y + far * sin)) far++;
+      room[n] = far;
+    }
+    // (evened out along the arm, so the sleeve narrows gradually where the body begins)
+    for (let pass = 0; pass < 3; pass++) {
+      let before = room[0];
+      for (let n = 0; n < count - 1; n++) {
+        const here = room[n];
+        room[n] = (before + 2 * here + room[n + 1]) / 4;
+        before = here;
+      }
+    }
+    return room;
+  }
+
   /** How much of the upper arm is seen (1 all of it, less as it leans toward the viewer). */
   upperSeen(arm) {
     return Math.min(1, Math.max(0.5, arm.angles[4] ?? 1));
@@ -1135,7 +1209,12 @@ export class Avatar2DView {
         // its sleeve well above the joint of the shoulder; as that arm comes down, the cloth
         // above the joint is drawn in toward it, so that the sleeve leaves the shoulder along
         // the slope of the shoulder, as on the sample avatars, and does not stand up from it.
-        drop: kind === "out" ? smooth(1.45, 0.5, arm.angles[0]) : 0,
+        drop: kind === "out" ? smooth(SHOULDER_DROP[0], SHOULDER_DROP[1], arm.angles[0]) : 0,
+        // How much room there is under the line of the arm before the side of the body, at each
+        // step along the arm (see ROOM), and how much of what does not fit is drawn in.
+        room: kind === "out" && arm.angles[0] < ROOM.headings[0] ? this.roomBeside(part, arm.angles[0]) : null,
+        fit: smooth(ROOM.headings[0], ROOM.headings[1], arm.angles[0]),
+        forearmFits: 1 - smooth(ROOM.straight[0], ROOM.straight[1], Math.abs(arm.angles[1] - arm.angles[0])),
         // How near the arm is to level, or above it. The drawing of the arm fades out where it
         // meets the body, short of the hood: for such an arm that end is taken in toward the body.
         rise: kind === "out" ? rises[i] : 0,
@@ -1277,20 +1356,26 @@ export class Avatar2DView {
         const off = Math.abs((x - elbowNow[0]) * upperAxis[1] - (y - elbowNow[1]) * upperAxis[0]);
         set.behind = smooth(2, 10, back) * (1 - smooth(set.joint.half * 0.6, set.joint.half * 0.85, off));
       }
-      if (set.drop > 0) {
+      if (set.drop > 0 || set.room) {
         const above = -weights.shoulderAcross[index];
         const along = weights.shoulderAlong[index];
         if (above > 0) {
           const less = above * SHOULDER_DRAW * set.drop * smooth(-50, 0, along) * (1 - smooth(50, 130, along));
           x += set.downAxis[0] * less;
           y += set.downAxis[1] * less;
-        } else {
+        } else if (set.room) {
           // Under the arm, the held-out drawing has the full width of the sleeve and the cloth
           // that runs from it down to the side of the body. When the arm hangs, that cloth is
           // folded away between the arm and the body: it is drawn in toward the line of the arm,
           // so the upper arm lies beside the body, as on the sample avatars, and its lower edge
           // is not seen as a line across the front of the body.
-          const less = -above * UNDER_DRAW * set.drop * smooth(-70, -20, along) * (1 - smooth(set.part.upperLength * 0.55, set.part.upperLength * 0.95, along));
+          const at = Math.max(0, Math.min(set.room.length - 1.001, along / ROOM.step));
+          const here = Math.floor(at);
+          const room = set.room[here] + (set.room[here + 1] - set.room[here]) * (at - here);
+          const keep = Math.max(ROOM.least, Math.min(1, room / ROOM.wide));
+          // (the forearm of a bent arm is not beside the body as the upper arm is)
+          const part = along > set.part.upperLength ? set.forearmFits : 1;
+          const less = -above * (1 - keep) * set.fit * part * smooth(-70, -20, along);
           x -= set.downAxis[0] * less;
           y -= set.downAxis[1] * less;
         }
@@ -1444,6 +1529,17 @@ export class Avatar2DView {
         // the two are one cloth: the lower half of the sleeve goes unseen toward the body, so
         // its lower line ends where the side of the body meets it and is not carried on across
         // the body, and the colours of the two run into each other.
+        // Where the under side of the sleeve of a lowered arm lies over the body, near the
+        // shoulder, the two are one cloth: it goes unseen from the side of the body inward, so
+        // its line ends at the side of the body and is not carried on across it.
+        if (set.room && set.fit > 0) {
+          const below = weights.shoulderAcross[index];
+          if (below > ROOM.lower[0]) {
+            const row = Math.round(y - this.bodyEdge.top);
+            const over = row >= 0 && row < this.bodyEdge.reach.length ? this.bodyEdge.reach[row] - Math.abs(x - this.rig.center) : 0;
+            shown *= 1 - set.fit * smooth(0, ROOM.merge, over) * smooth(ROOM.lower[0], ROOM.lower[1], below) * (1 - smooth(set.part.upperLength * ROOM.near[0], set.part.upperLength * ROOM.near[1], weights.shoulderAlong[index]));
+          }
+        }
         if (kind === "out" && webs[i]) {
           const below = weights.shoulderAcross[index];
           if (below > WEB.lower[0]) shown *= 1 - webs[i][2] * (1 - smooth(WEB.fade[0] * webs[i][3], WEB.fade[1] * webs[i][3], weights.shoulderAlong[index])) * smooth(WEB.lower[0], WEB.lower[1], below);
