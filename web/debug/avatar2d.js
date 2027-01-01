@@ -106,11 +106,17 @@ const heading = (a, b) => Math.atan2(a[0] - b[0], b[1] - a[1]);
 // figure (see scripts/avatar2d/compare/, where the sample avatars of avatar/samples/ are given the
 // same poses and compared). An arm at rest is the arm of the standing drawing, as it is drawn.
 // the most that the part of the forearm that is seen changes in a second
-const SHORT_RATE = 3;
+const SHORT_RATE = 9;
 // The least of the forearm that is seen when it is drawn shorter to keep the hand inside the view:
 // shorter than this, the lines of the sleeve are pressed together and are lost. (A hand that would
 // still be outside the view is cut off by its side for the moment.)
-const SHORT_LEAST = 0.55;
+const SHORT_LEAST = 0.42;
+// How far inside the side of the view the fingertips are kept by that.
+const VIEW_EDGE = 10;
+// (on its way past level, for a few frames, a little shorter)
+const SHORT_PASSING = 0.36;
+// How fast the view goes out to each side for a raised hand, and back, in units a second.
+const VIEW_RATE = [110, 60];
 const ARM_REST = [0.28, 0, 0, 1, 1, 0];
 // How far before the place where the hand leaves the sleeve the cuff begins, in the units of
 // meta.json. From there on the sleeve and the hand keep their length when the forearm is seen
@@ -848,6 +854,22 @@ export class Avatar2DView {
         // coming down from a raised hand is slower than letting a gesture go
         if (arm.angles[0] < 0.7) stiffness = ARM_STIFFNESS * 0.8;
       }
+      // A forearm that would reach out of the view even when it is seen as short as SHORT_LEAST
+      // is turned up or down until the hand is inside: the view is not taken back for the
+      // gestures of talking, and a forearm seen shorter than that loses its lines.
+      {
+        const { skin } = this;
+        const goal = { angles: targets, speeds: [0] };
+        const sideways = Math.sin(targets[1]);
+        const room = this.reach(goal) - VIEW_EDGE - (this.rig.center - skin.shoulder[0]) - Math.sin(targets[0]) * skin.upperLength * this.upperSeen(goal);
+        const long = this.seenLength(skin.foreLength, skin.sleeve, skin.cuff, SHORT_LEAST);
+        if (sideways > 0 && long * sideways > room) {
+          const fits = Math.asin(Math.max(0, Math.min(1, room / long)));
+          targets = [...targets];
+          targets[1] = targets[1] < Math.PI / 2 ? fits : Math.PI - fits;
+        }
+        arm.goal = targets;
+      }
       // A hand goes up the way a person raises it: the elbow folds early, so the hand rises close
       // to the body instead of swinging out at arm's length. On the way down the upper arm comes
       // first and the elbow opens last. The hand is a moment behind the forearm.
@@ -855,7 +877,7 @@ export class Avatar2DView {
       const large = Math.abs(targets[0] - arm.angles[0]) > 0.3;
       // (how short the forearm is seen changes first, so a hand that comes up in front does not
       // swing out to the side at full length on its way)
-      const follow = large ? (rising ? [1, 1.45, 1, 2.2, 1, 1] : [1, 0.62, 0.8, 2.2, 1, 1]) : [1, 0.9, 0.8, 2.2, 1, 1];
+      const follow = large ? (rising ? [0.75, 2, 1, 2.2, 1, 1] : [1.15, 0.45, 0.8, 2.2, 1, 1]) : [1, 0.9, 0.8, 2.2, 1, 1];
       // and on the way back the forearm comes down before it is seen at full length again
       if (targets[3] > arm.angles[3]) follow[3] = 0.5;
       for (let i = 0; i < 6; i++) {
@@ -869,6 +891,11 @@ export class Avatar2DView {
       const wanted = this.shortWanted(arm);
       arm.short = arm.short === undefined ? wanted : arm.short + Math.min(SHORT_RATE * step, Math.max(-SHORT_RATE * step, wanted - arm.short));
     }
+    // The view goes toward what the arms are going to need: out at once enough for a hand that
+    // is raised, back slowly, so it is not taken out and in again by a hand that waves.
+    const needed = Math.max(VIEW.width / 2, ...this.arms.map((arm) => this.reach({ angles: arm.goal, speeds: [0] })));
+    const now = this.viewHalf ?? needed;
+    this.viewHalf = now + Math.min(VIEW_RATE[0] * step, Math.max(-VIEW_RATE[1] * step, needed - now));
   }
 
   resize(width, height) {
@@ -995,10 +1022,10 @@ export class Avatar2DView {
     const sideways = Math.sin(fore);
     if (sideways <= 0) return wanted;
     // what is left of the view beyond the elbow, less the cuff and the hand, which stay as long
-    const room = this.reach(arm) - HAND_MARGIN - (this.rig.center - skin.shoulder[0]) - Math.sin(upper) * skin.upperLength * this.upperSeen(arm);
+    const room = this.halfFor(arm) - VIEW_EDGE - (this.rig.center - skin.shoulder[0]) - Math.sin(upper) * skin.upperLength * this.upperSeen(arm);
     // (the least of the forearm that leaves the hand inside, found by halving)
     if (this.seenLength(skin.foreLength, skin.sleeve, skin.cuff, wanted) * sideways <= room) return wanted;
-    let low = SHORT_LEAST;
+    let low = SHORT_PASSING;
     let high = wanted;
     for (let pass = 0; pass < 8 && high > low; pass++) {
       const middle = (low + high) / 2;
@@ -1013,14 +1040,15 @@ export class Avatar2DView {
    * raised from the shoulder widens it: the small gestures of talking stay inside the view, and
    * the view stays where it is for them.
    */
-  /** How far past the side of the view the hand of this arm is, with its forearm drawn as short as it is. */
-  beyond(arm) {
-    const { skin } = this;
-    const [upper, fore] = arm.angles;
-    const sideways = Math.sin(fore);
-    if (sideways <= 0) return 0;
-    const room = this.reach(arm) - HAND_MARGIN - (this.rig.center - skin.shoulder[0]) - Math.sin(upper) * skin.upperLength * this.upperSeen(arm);
-    return Math.max(0, this.seenLength(skin.foreLength, skin.sleeve, skin.cuff, this.foreshortening(arm)) * sideways - room - HAND_MARGIN * 0.8);
+  /**
+   * How far to each side of the middle the view shows now, as far as this arm has it. While the
+   * arms move, the view goes toward what the arms are going to need, no faster than VIEW_RATE
+   * (see moveArms), so a hand that swings out on its way does not take the view out and back;
+   * arms that are placed without moving (in the tests) have what they need at once.
+   */
+  halfFor(arm) {
+    if (this.viewHalf === undefined || this.arms.every((one) => one.speeds.every((speed) => speed === 0))) return this.reach(arm);
+    return this.viewHalf;
   }
 
   reach(arm) {
@@ -1041,8 +1069,7 @@ export class Avatar2DView {
     let half = VIEW.width / 2;
     let top = VIEW.top;
     for (const [i, [, y]] of this.handTips().entries()) {
-      // (and by as much as a forearm that is drawn no shorter than SHORT_LEAST still reaches beyond it)
-      half = Math.max(half, this.reach(this.arms[i]) + this.beyond(this.arms[i]));
+      half = Math.max(half, this.halfFor(this.arms[i]));
       top = Math.min(top, top + (y - HAND_MARGIN - top) * smooth(0.5, 1.0, this.arms[i].angles[0]));
     }
     const w = Math.max(2 * half, VIEW.width * aspect);
