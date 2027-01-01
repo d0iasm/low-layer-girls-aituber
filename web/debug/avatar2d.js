@@ -1481,7 +1481,10 @@ export class Avatar2DView {
       const seen = (reach) => this.seenLength(reach, set.sleeve, set.cuff, short) * set.foreMatch;
       if (past > 0 && (set.foreMatch !== 1 || short !== 1)) {
         const reach = (x - elbowNow[0]) * axis[0] + (y - elbowNow[1]) * axis[1];
-        const less = (reach - seen(reach)) * past;
+        // (Past the elbow every point is moved in full, also where the sleeve is only partly
+        // turned with the forearm: moved by that part, a point nearer the elbow would be left
+        // further out than one beyond it, and the sleeve would lie folded over itself there.)
+        const less = (reach - seen(reach)) * (reach > 0 ? 1 : past);
         x -= axis[0] * less;
         y -= axis[1] * less;
       }
