@@ -90,5 +90,32 @@ window.marks = () => ["right", "left"].map((side, i) => {
   const far = seen(tipOf(side));
   return { elbow: seen(`${side}LowerArm`), tip: [hand[0] + (far[0] - hand[0]) * 1.25, hand[1] + (far[1] - hand[1]) * 1.25] };
 });
+// Where the shoulder joint and the elbow of each arm are, in the units of the view: out from the
+// middle of the figure (to that arm's side) and down from the height of the shoulders at rest.
+window.joints = () => ["right", "left"].map((side, i) => {
+  const sign = i === 0 ? -1 : 1;
+  const seen = (name) => { const at = place(name); return [(sign * at.x) / unit, (shoulders - at.y) / unit]; };
+  return { shoulder: seen(`${side}UpperArm`), elbow: seen(`${side}LowerArm`) };
+});
+// The lengths of the right arm and hand in the T-pose, in the units of the view: upper arm,
+// forearm, hand (wrist to the tip of the middle finger), palm (wrist to the root of the middle
+// finger), the width of the palm (root of the index finger to the root of the little finger)
+// and the thumb (its root to its tip).
+window.sizes = () => {
+  const far = (a, b) => (bone(a) && bone(b) ? Math.round((place(a).distanceTo(place(b)) / unit) * 10) / 10 : null);
+  const tip = (name) => { const node = bone(name); if (!node) return null; const end = node.children.find((child) => child.isBone || child.type === "Object3D"); return end ? Math.round((end.getWorldPosition(new THREE.Vector3()).distanceTo(place("rightHand")) / unit) * 10) / 10 : null; };
+  return { upper: far("rightUpperArm", "rightLowerArm"), fore: far("rightLowerArm", "rightHand"), handToLastJoint: far("rightHand", "rightMiddleDistal"), handToTip: tip("rightMiddleDistal"), palm: far("rightHand", "rightMiddleProximal"), palmWide: far("rightIndexProximal", "rightLittleProximal"), thumb: far("rightThumbMetacarpal", "rightThumbDistal") };
+};
+// How each hand is turned, as seen from the front: the T-pose has the palms down, the thumbs
+// toward the viewer and the fingers out to the sides. Each of these is given now as [toward the
+// outside of that arm, down, toward the viewer].
+const restHands = {};
+for (const side of ["right", "left"]) restHands[side] = bone(`${side}Hand`).getWorldQuaternion(new THREE.Quaternion()).invert();
+window.hands = () => ["right", "left"].map((side, i) => {
+  const sign = i === 0 ? -1 : 1;
+  const turned = bone(`${side}Hand`).getWorldQuaternion(new THREE.Quaternion()).multiply(restHands[side]);
+  const seen = (x, y, z) => { const v = new THREE.Vector3(x, y, z).applyQuaternion(turned); return [sign * v.x, -v.y, v.z].map((n) => Math.round(n * 100) / 100); };
+  return { palm: seen(0, -1, 0), thumb: seen(0, 0, 1), fingers: seen(sign, 0, 0) };
+});
 window.ready = true;
 </script>
