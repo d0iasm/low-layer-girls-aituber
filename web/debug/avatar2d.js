@@ -116,7 +116,7 @@ const VIEW_EDGE = 10;
 // (on its way past level, for a few frames, a little shorter)
 const SHORT_PASSING = 0.36;
 // How fast the view goes out to each side for a raised hand, and back, in units a second.
-const VIEW_RATE = [110, 60];
+const VIEW_RATE = [110, 40];
 const ARM_REST = [0.28, 0, 0, 1, 1, 0];
 // How far before the place where the hand leaves the sleeve the cuff begins, in the units of
 // meta.json. From there on the sleeve and the hand keep their length when the forearm is seen
@@ -830,11 +830,14 @@ export class Avatar2DView {
       if (arm.pose && this.clock >= arm.poseUntil) arm.pose = null;
       if (arm.gesture && this.clock >= arm.gesture.until) arm.gesture = null;
       let targets;
+      // (for a hand that waves: the two ends of the wave, which the view has to hold both)
+      let ends = null;
       let stiffness = POSE_STIFFNESS;
       if (arm.pose) {
         const shape = ARM_POSES[arm.pose];
         const swing = shape.swing ? shape.swing * Math.sin((this.clock - arm.poseSince) * shape.rate * 2.2) : 0;
         targets = [shape.upper, shape.fore + swing, swing * 0.5, 1, 1, 0];
+        if (shape.swing) ends = [-1, 1].map((way) => [shape.upper, shape.fore + way * shape.swing, 0, 1, 1, 0]);
       } else if (arm.gesture) {
         const { shape, size, since } = arm.gesture;
         const t = this.clock - since;
@@ -843,6 +846,7 @@ export class Avatar2DView {
         if (shape.bounce) targets[1] += shape.bounce * size * Math.sin(t * 11) * Math.exp(-t * 3.2);
         if (shape.swing) {
           const swing = shape.swing * size * Math.sin(t * shape.rate * 2.2);
+          ends = [-1, 1].map((way) => targets.map((value, i) => (i === 1 ? value + way * shape.swing * size : value)));
           targets[1] += swing;
           targets[2] += swing * 0.5;
         }
@@ -869,6 +873,7 @@ export class Avatar2DView {
           targets[1] = targets[1] < Math.PI / 2 ? fits : Math.PI - fits;
         }
         arm.goal = targets;
+        arm.ends = ends ?? [targets];
       }
       // A hand goes up the way a person raises it: the elbow folds early, so the hand rises close
       // to the body instead of swinging out at arm's length. On the way down the upper arm comes
@@ -893,7 +898,7 @@ export class Avatar2DView {
     }
     // The view goes toward what the arms are going to need: out at once enough for a hand that
     // is raised, back slowly, so it is not taken out and in again by a hand that waves.
-    const needed = Math.max(VIEW.width / 2, ...this.arms.map((arm) => this.reach({ angles: arm.goal, speeds: [0] })));
+    const needed = Math.max(VIEW.width / 2, ...this.arms.flatMap((arm) => arm.ends.map((angles) => this.reach({ angles, speeds: [0] }))));
     const now = this.viewHalf ?? needed;
     this.viewHalf = now + Math.min(VIEW_RATE[0] * step, Math.max(-VIEW_RATE[1] * step, needed - now));
   }
