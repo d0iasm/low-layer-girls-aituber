@@ -76,6 +76,12 @@ fs.writeFileSync(`${out}/states.json`, JSON.stringify(states));
   }
   console.log(`2d: the width of a hand changes by at most ${most[0].toFixed(2)} of its full width in a frame (at ${(most[1] / fps).toFixed(2)} s)`);
 }
+// The picture of a hand has a piece of the forearm below the wrist, which has to end under the
+// part of the sleeve that is drawn again over the hand: else skin is seen on the sleeve.
+{
+  const short = states.flatMap((state) => state.hands.map((hand) => hand.covered)).filter((value) => value !== null);
+  if (short.length > 0) console.log(`2d: the picture of a hand ends at least ${Math.min(...short).toFixed(1)} units inside the part of the sleeve drawn over it (less than 0: skin on the sleeve)`);
+}
 // While a hand is held up (the upper arm above level), its palm is to the viewer.
 {
   const raised = states.flatMap((state) => state.arms.map((arm, i) => [arm, state.hands[i]])).filter(([arm]) => arm[0] > 1.7);

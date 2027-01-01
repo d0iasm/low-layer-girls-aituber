@@ -38,9 +38,11 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 // `thin`: how wide the pictures from the side are, in parts of the width of the flat ones, which
 // are not made narrower than that; `quick`: how fast the hand turns to the way it should face
 // (a wrist does not turn over within a frame or two); the hand is made larger from its
-// fingertips, so that its wrist is nearer the cuff, as on the sample avatars. `under`: how far before where the cuff begins the sleeve is drawn again over
+// fingertips, so that its wrist is nearer the cuff, as on the sample avatars. `inside`: how far short of where the
+// sleeve is drawn again the picture of the hand ends, so that none of its forearm is seen on
+// the sleeve; `under`: how far before where the cuff begins the sleeve is drawn again over
 // the hand, so that the hand comes out of the cuff.
-const HAND = { pictures: ["palm", "back", "side", "edge"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: 0.4, flat: [0.28, 0.4], under: 4, change: [0, 0.15, 0.3], past: [1, 5], quick: 6 };
+const HAND = { pictures: ["palm", "back", "side", "edge"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: 0.4, flat: [0.28, 0.4], under: 4, change: [0, 0.15, 0.3], past: [0, 2], quick: 6, inside: 10 };
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
 const ARM_CHANGE = [0.32, 0.6];
 // and between these bends of the elbow, measured from how the arm hangs
@@ -406,10 +408,13 @@ export class Avatar2DView {
       const positions = new Float32Array(count * 2);
       // (the held-out drawings of the arms are used without their hands: see HAND)
       // (no smaller copies for the face, whose picture is painted again as the mouth and the eyes move)
-      const texture = this.texture(held ? this.withoutHand(name, held[2]) : this.images[name], name !== "face");
+      const texture = this.texture(held ? this.withoutHand(name, "out", held[2]) : this.images[name], name !== "face");
       this.positions[name] = positions;
+      // (a hanging drawing of an arm has its hand until the other hand has taken its place)
+      const hanging = ARM_DRAWINGS.find((entry) => entry[0] === name && entry[1] === "down");
       this.layers[name] = {
         rest, positions, texture, count: indices.length, indices,
+        textures: hanging ? { whole: texture, bare: this.texture(this.withoutHand(name, "down", hanging[2]), true) } : null,
         uvBuffer: buffer(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW),
         positionBuffer: buffer(gl.ARRAY_BUFFER, positions, gl.DYNAMIC_DRAW),
         indexBuffer: buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW),
@@ -452,50 +457,43 @@ export class Avatar2DView {
   }
 
   /**
-   * The held-out drawing of an arm with nothing past the end of its cuff: the hand is a part of
-   * its own (see HAND). In each row of the picture, what is beyond the cloth of the cuff and the
-   * line round it is taken out.
+   * A drawing of an arm with nothing past the end of its cuff: the hand is a part of its own (see
+   * HAND). Past where the cuff begins, only the cloth is kept, and the line round it: what has
+   * cloth just before it along the forearm.
    */
-  withoutHand(name, side) {
+  withoutHand(name, kind, side) {
     const picture = this.images[name];
     const box = this.meta.parts[name];
+    const arm = kind === "out" ? this.rig.arm : this.rig.armDown;
     const canvas = document.createElement("canvas");
-    canvas.width = picture.naturalWidth;
-    canvas.height = picture.naturalHeight;
+    const width = (canvas.width = picture.naturalWidth);
+    const height = (canvas.height = picture.naturalHeight);
     const context = canvas.getContext("2d", { willReadFrequently: true });
     context.drawImage(picture, 0, 0);
-    const perUnit = canvas.width / box.w;
-    const wrist = this.rig.arm.wrist[0];
-    // the columns from the fingertips to a little past the cuff, counted from the fingertips
-    const columns = Math.min(canvas.width, Math.round(((side === 1 ? box.x + box.w - (2 * this.rig.center - wrist) : wrist - box.x) + 40) * perUnit));
-    const column = (n) => (side === 1 ? canvas.width - 1 - n : n);
-    const found = context.getImageData(0, 0, canvas.width, canvas.height);
+    const perUnit = width / box.w;
+    // the elbow and the wrist in the pixels of the picture
+    const at = (point) => [((side === 1 ? 2 * this.rig.center - point[0] : point[0]) - box.x) * perUnit, (point[1] - box.y) * perUnit];
+    const elbow = at(arm.elbow);
+    const wrist = at(arm.wrist);
+    const long = Math.hypot(wrist[0] - elbow[0], wrist[1] - elbow[1]);
+    const axis = [(wrist[0] - elbow[0]) / long, (wrist[1] - elbow[1]) / long];
+    const found = context.getImageData(0, 0, width, height);
     const { data } = found;
-    // in each row, the first column that is cloth
-    const cloth = new Int32Array(canvas.height).fill(-1);
-    for (let y = 0; y < canvas.height; y++) {
-      for (let n = 0; n < columns; n++) {
-        const at = (y * canvas.width + column(n)) * 4;
-        if (data[at + 3] >= 128 && data[at + 2] > data[at] + 12 && data[at] + data[at + 1] + data[at + 2] > 450) {
-          cloth[y] = n;
-          break;
-        }
+    const cloth = (x, y) => {
+      if (x < 0 || y < 0 || x >= width || y >= height) return false;
+      const k = (y * width + x) * 4;
+      return data[k + 3] >= 128 && data[k + 2] > data[k] + 12 && data[k] + data[k + 1] + data[k + 2] > 450;
+    };
+    const line = 1.75 * perUnit;
+    const gone = [];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if ((x - elbow[0]) * axis[0] + (y - elbow[1]) * axis[1] < long * 0.6) continue;
+        if (cloth(x, y) || cloth(Math.round(x - axis[0] * line), Math.round(y - axis[1] * line)) || cloth(Math.round(x - axis[0] * line * 0.5), Math.round(y - axis[1] * line * 0.5))) continue;
+        gone.push((y * width + x) * 4);
       }
     }
-    // (the rows of the line round the cuff above and below the cloth end where the nearest row of cloth does)
-    let first = cloth.findIndex((n) => n >= 0);
-    let last = cloth.length - 1;
-    while (last > first && cloth[last] < 0) last--;
-    if (first < 0) return picture;
-    const line = Math.round(1.75 * perUnit);
-    for (let y = 0; y < canvas.height; y++) {
-      const from = cloth[Math.min(last, Math.max(first, y))];
-      const end = (from < 0 ? columns : from) - line;
-      for (let n = 0; n < end; n++) {
-        const at = (y * canvas.width + column(n)) * 4;
-        data[at] = data[at + 1] = data[at + 2] = data[at + 3] = 0;
-      }
-    }
+    for (const k of gone) data[k] = data[k + 1] = data[k + 2] = data[k + 3] = 0;
     context.putImageData(found, 0, 0);
     return canvas;
   }
@@ -605,8 +603,19 @@ export class Avatar2DView {
         // The hand of this arm: where its wrist and its fingertips are in the drawing, which are
         // moved as the drawing is.
         const mirrored = (point) => [side === 1 ? 2 * center - point[0] : point[0], point[1]];
-        const points = new Float32Array([...mirrored(skin.wrist), ...mirrored(skin.tip)]);
-        layer.hand = { rest: points, weights: weigh(points, layer.fold), length: Math.hypot(skin.tip[0] - skin.wrist[0], skin.tip[1] - skin.wrist[1]) };
+        // (and the place on the forearm from which the sleeve is drawn again over the hand)
+        const again = [skin.elbow[0] + fore[0] * (layer.sleeve - HAND.under), skin.elbow[1] + fore[1] * (layer.sleeve - HAND.under)];
+        const points = new Float32Array([...mirrored(skin.wrist), ...mirrored(skin.tip), ...mirrored(again)]);
+        const length = Math.hypot(skin.tip[0] - skin.wrist[0], skin.tip[1] - skin.wrist[1]);
+        // How much of the picture of the hand is used, from its top: its forearm ends under the
+        // part of the sleeve that is drawn again over it.
+        const below = skin.wristLength - (layer.sleeve - HAND.under) - HAND.inside;
+        const rows = Math.min(HAND.size[1], HAND.wrist[1] + (below - (HAND.larger - 1) * length) / HAND.larger);
+        layer.hand = { rest: points, weights: weigh(points, layer.fold), length, rows };
+        for (const quad of [this.hands[side].thin, this.hands[side].flat]) {
+          this.gl.bindBuffer(this.gl.ARRAY_BUFFER, quad.uvBuffer);
+          this.gl.bufferData(this.gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, rows / HAND.size[1], 1, rows / HAND.size[1]]), this.gl.STATIC_DRAW);
+        }
       }
     }
   }
@@ -1595,6 +1604,7 @@ export class Avatar2DView {
     const lines = {};
     for (const hand of this.hands) {
       hand.wide = null;
+      hand.covered = null;
       // (whether the hand was drawn in the last picture, and is in this one)
       hand.was = hand.now;
       hand.now = false;
@@ -1643,6 +1653,7 @@ export class Avatar2DView {
       // (this one is there in full before that one goes, so that nothing is seen through a hand)
       const handIn = smooth(HAND.change[0], HAND.change[1], change[i]);
       const handOut = smooth(HAND.change[1], HAND.change[2], change[i]);
+      if (kind === "down") layer.texture = handOut >= 1 ? layer.textures.bare : layer.textures.whole;
       if (kind === "out") this.placeHand(i, layer, handIn, delta, now, (positions, k, x, y) => place(positions, k, x, y, shoulderY));
       for (let k = 0; k < rest.length; k += 2) {
         const index = k >> 1;
@@ -1695,7 +1706,7 @@ export class Avatar2DView {
    */
   placeHand(i, layer, opacity, delta, now, place) {
     const hand = this.hands[i];
-    const { rest, weights, length } = layer.hand;
+    const { rest, weights, length, rows } = layer.hand;
     const wrist = now(rest, weights, 0);
     const tip = now(rest, weights, 1);
     const reach = Math.hypot(tip[0] - wrist[0], tip[1] - wrist[1]);
@@ -1723,10 +1734,13 @@ export class Avatar2DView {
     const put = (quad, wide) => {
       for (let corner = 0; corner < 4; corner++) {
         const x = ((corner & 1) * HAND.size[0] - HAND.wrist[0]) * wide * HAND.larger;
-        const y = (((HAND.wrist[1] - (corner >> 1) * HAND.size[1]) * HAND.larger - (HAND.larger - 1) * length) * reach) / length;
+        const y = (((HAND.wrist[1] - (corner >> 1) * rows) * HAND.larger - (HAND.larger - 1) * length) * reach) / length;
         place(quad.positions, 2 * corner, wrist[0] + across[0] * x + along[0] * y, wrist[1] + across[1] * x + along[1] * y);
       }
     };
+    // how far short of where the sleeve is drawn again the picture of the hand ends, along the hand
+    const again = now(rest, weights, 2);
+    hand.covered = (wrist[0] - again[0]) * along[0] + (wrist[1] - again[1]) * along[1] + (((HAND.wrist[1] - rows) * HAND.larger - (HAND.larger - 1) * length) * reach) / length;
     hand.flat.texture = hand.pictures[turned.palm[2] >= 0 ? "palm" : "back"];
     // (the picture from the side is there in full under the flat one until that is)
     hand.flat.opacity = opacity * flat;
