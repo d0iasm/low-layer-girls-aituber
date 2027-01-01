@@ -31,8 +31,10 @@ window.state = () => {
   const length = skin.upperLength + skin.foreLength;
   return {
     arms: view.arms.map((arm) => [arm.angles[0], arm.angles[1], arm.angles[2], view.foreshortening(arm), view.upperSeen(arm), arm.angles[5]]),
-    // the ways the palm and the thumb of each hand face: [out, up, toward the viewer]
-    hands: view.arms.map((arm, i) => { const { palm, thumb } = view.handTurn(arm); return { palm, thumb, wide: view.hands[i].wide ?? null, covered: view.hands[i].covered ?? null }; }),
+    // the ways the palm and the thumb of each hand face: [out, up, toward the viewer]; `kept`: the
+    // forearm is drawn shorter than the gesture has it, to keep the hand in the view, which does
+    // not turn the hand of the 2D avatar but does turn that of a sample given the same numbers
+    hands: view.arms.map((arm, i) => { const { palm, thumb } = view.handTurn(arm); return { palm, thumb, wide: view.hands[i].wide ?? null, covered: view.hands[i].covered ?? null, kept: view.foreshortening(arm) < Math.min(1, Math.max(0.4, arm.angles[3])) - 0.02 }; }),
     // the middle of the view from the middle of the figure, its top from the shoulders, its width
     view: [frame.x + frame.w / 2 - view.rig.center, frame.y - skin.shoulder[1], frame.w],
     // the elbow and the fingertips of each arm: out from the shoulder and down, in parts of the length of the arm

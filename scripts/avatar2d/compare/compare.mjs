@@ -104,7 +104,7 @@ for (const sample of samples) {
     for (const i of [0, 1]) {
       for (const joint of ["elbow", "tip"]) apart[joint].push(Math.hypot(state.marks[i][joint][0] - marks[i][joint][0], state.marks[i][joint][1] - marks[i][joint][1]));
       // the angle between the ways the palm and the thumb face on the two, in degrees (the sample gives them as [out, down, toward the viewer])
-      for (const part of ["palm", "thumb"]) {
+      for (const part of state.hands[i].kept ? [] : ["palm", "thumb"]) {
         const [a, b] = [state.hands[i][part], hands[i][part]];
         apart[part].push((Math.acos(Math.min(1, Math.max(-1, a[0] * b[0] - a[1] * b[1] + a[2] * b[2]))) * 180) / Math.PI);
       }
@@ -114,7 +114,7 @@ for (const sample of samples) {
   // (two values a frame, one for each arm)
   const told = (values) => `mean ${(values.reduce((a, b) => a + b, 0) / values.length).toFixed(3)}, most ${Math.max(...values).toFixed(3)} at ${(Math.floor(values.indexOf(Math.max(...values)) / 2) / fps).toFixed(2)} s`;
   console.log(`${sample}: elbow ${told(apart.elbow)}; fingertips ${told(apart.tip)} (parts of the length of the arm)`);
-  console.log(`${sample}: palm ${told(apart.palm)}; thumb ${told(apart.thumb)} (degrees between the ways they face)`);
+  console.log(`${sample}: palm ${told(apart.palm)}; thumb ${told(apart.thumb)} (degrees between the ways they face, but for the frames where the forearm is drawn shorter to keep the hand in the view)`);
 }
 await browser.close();
 server.close();
