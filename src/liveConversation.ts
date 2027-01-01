@@ -18,6 +18,17 @@ const MAX_RECENT_ENTRIES = 30;
 // What the people said is written down when nothing more of it has arrived for this long.
 const INPUT_TRANSCRIPT_IDLE_MS = 1_500;
 
+/**
+ * Audio of a reply held back at most, while its text has not shown that it says anything. A
+ * model that should stay silent still sends a second or so of sound with "..." as its text.
+ */
+export const LIVE_HOLD_MAX_MS = 1_500;
+
+/** Whether a reply's text has anything to say: dots, spaces and invisible marks are nothing. */
+export function saysSomething(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
 export interface LiveSystemInstructionInput {
   characterPrompt: string;
   livePrompt: string;
@@ -103,6 +114,11 @@ interface Turn {
   /** No more audio will be added. */
   closed: boolean;
   playing: boolean;
+  /** Handed to the player. Until then the audio waits for the text to show it says something. */
+  released: boolean;
+  /** Audio received so far, without the lead-in. */
+  audioMs: number;
+  createdAt: number;
 }
 
 /**
@@ -115,6 +131,8 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
   const { log, memory } = options;
   let stopped = false;
   let turn: Turn | null = null;
+  // The reply whose audio is held back; it may have all arrived already.
+  let held: Turn | null = null;
   const turns = new Set<Turn>();
   let playChain: Promise<void> = Promise.resolve();
   // After a local cut, what the server still sends of that turn is not played.
@@ -162,6 +180,10 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     if (text === "") {
       return;
     }
+    if (!saysSomething(text)) {
+      // The model chose to stay silent; there is nothing to remember.
+      return;
+    }
     log("REPLY", interrupted ? `${text}（途中で遮られた）` : text);
     quietly(() =>
       memory?.record({
@@ -199,6 +221,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     }
     turns.clear();
     turn = null;
+    held = null;
     if (cut) {
       options.stopPlayback();
     }
@@ -242,6 +265,9 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
       observer,
       closed: false,
       playing: false,
+      released: false,
+      audioMs: 0,
+      createdAt: performance.now(),
     };
     const leadIn = Buffer.alloc(Math.ceil(Math.max(0, options.leadInMs) / 20) * DISCORD_OUTPUT_FRAME_BYTES);
     if (leadIn.length > 0) {
@@ -249,9 +275,39 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
       stream.push(leadIn);
     }
     turns.add(created);
-    // A reply that arrives while the one before is still playing waits for it.
-    playChain = playChain.then(() => play(created));
+    held = created;
     return created;
+  };
+
+  const release = (current: Turn, reason: string): void => {
+    if (current.released) {
+      return;
+    }
+    current.released = true;
+    if (held === current) {
+      held = null;
+    }
+    const heldMs = performance.now() - current.createdAt;
+    log("SPEAK", `started held=${(heldMs / 1000).toFixed(2)}s (${reason})`);
+    // A reply that arrives while the one before is still playing waits for it.
+    playChain = playChain.then(() => play(current));
+  };
+
+  /** The held reply turned out to say nothing: its sound is never played. */
+  const dropHeld = (): void => {
+    const current = held;
+    held = null;
+    if (!current) {
+      return;
+    }
+    if (turn === current) {
+      turn = null;
+    }
+    current.closed = true;
+    current.abort.abort("silent");
+    current.stream.destroy();
+    turns.delete(current);
+    log("SKIP", `(no reply: ${(current.audioMs / 1000).toFixed(2)}s of sound without words)`);
   };
 
   const session: LiveSession = createLiveSession({
@@ -277,13 +333,26 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
       }
       // The model answers what it heard so far, so that is written down first.
       flushInput();
-      turn ??= startTurn();
+      if (!turn) {
+        // A held reply the server never finished is not mixed into the next one.
+        dropHeld();
+        turn = startTurn();
+      }
       const current = turn;
+      current.audioMs += (pcm.length / 2 / sampleRate) * 1000;
       current.resampler ??= createPcm16To48kStereoResampler({ sampleRate, channels: 1 });
       const chunk = scalePcm16(current.resampler.push(pcm), options.volume);
       if (chunk.length > 0) {
         quietly(() => current.observer?.push(chunk));
         current.stream.push(chunk);
+      }
+      if (!current.released) {
+        // The text can come after the sound, so a little sound waits for it.
+        if (saysSomething(outputText)) {
+          release(current, "words");
+        } else if (current.audioMs >= LIVE_HOLD_MAX_MS) {
+          release(current, "long");
+        }
       }
     },
     onInputTranscript: (text) => {
@@ -301,6 +370,9 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
         outputStartedAt = now();
       }
       outputText += text;
+      if (held && saysSomething(outputText)) {
+        release(held, "words");
+      }
     },
     onInterrupted: () => {
       if (abortTurns()) {
@@ -313,6 +385,9 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     },
     onTurnComplete: () => {
       closeTurn();
+      // The text of a short reply may have come after all of its sound, so only now is it
+      // certain that the reply has no words.
+      dropHeld();
       serverTurnOpen = false;
       discardTurn = false;
       flushOutput(false);

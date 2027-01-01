@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import type { Readable } from "node:stream";
 import test from "node:test";
 import { loadConfig, parseVoiceMode } from "./config.js";
-import { buildLiveSystemInstruction, createLiveConversation } from "./liveConversation.js";
+import {
+  buildLiveSystemInstruction,
+  createLiveConversation,
+  saysSomething,
+} from "./liveConversation.js";
 import { MIXER_FRAME_BYTES, createLiveMixer } from "./liveMixer.js";
 import {
   buildLiveConnectConfig,
@@ -477,6 +481,7 @@ test("live conversation stops the playback when the server reports an interrupti
   assert.match(recorded[0]!.text, /^えっとね、（途中で遮られて/);
 
   // The next turn plays as usual.
+  server.onmessage(wordsMessage("それでね、"));
   server.onmessage(audioMessage(4_800));
   await settle();
   assert.equal(played.length, 2);
@@ -484,11 +489,16 @@ test("live conversation stops the playback when the server reports an interrupti
   conversation.stop();
 });
 
+const wordsMessage = (text: string): LiveMessage => ({
+  serverContent: { outputTranscription: { text } },
+});
+
 test("live conversation cut here drops the rest of that turn but not the next one", async () => {
   const { fake, played, conversation } = createConversationHarness();
   await settle();
   const server = fake.connections[0]!.callbacks;
   assert.equal(conversation.cutPlayback(), false);
+  server.onmessage(wordsMessage("あのね、"));
   server.onmessage(audioMessage(4_800));
   await settle();
   assert.equal(conversation.cutPlayback(), true);
@@ -497,6 +507,7 @@ test("live conversation cut here drops the rest of that turn but not the next on
   await settle();
   assert.equal(played.length, 1);
   server.onmessage({ serverContent: { turnComplete: true } });
+  server.onmessage(wordsMessage("それでね、"));
   server.onmessage(audioMessage(4_800));
   await settle();
   assert.equal(played.length, 2);
@@ -504,11 +515,81 @@ test("live conversation cut here drops the rest of that turn but not the next on
   // A reply that was already sent in full is only playing here: the next one is not dropped.
   server.onmessage({ serverContent: { turnComplete: true } });
   assert.equal(conversation.cutPlayback(), true);
+  server.onmessage(wordsMessage("うん。"));
   server.onmessage(audioMessage(4_800));
   await settle();
   assert.equal(played.length, 3);
   conversation.stop();
   assert.equal(played[2]!.signal.aborted, true);
+});
+
+test("live conversation never plays the sound of a reply that has no words", async () => {
+  const { fake, logs, recorded, played, playing, conversation } = createConversationHarness();
+  await settle();
+  const server = fake.connections[0]!.callbacks;
+  // 1.1 seconds of sound with dots, and 0.1 seconds with a zero-width space: both stay unheard.
+  for (const [bytes, text] of [
+    [52_800, "..."],
+    [4_800, "\u200b"],
+    [4_800, ""],
+  ] as const) {
+    server.onmessage(audioMessage(bytes));
+    if (text !== "") {
+      server.onmessage(wordsMessage(text));
+    }
+    server.onmessage({ serverContent: { generationComplete: true } });
+    server.onmessage({ serverContent: { turnComplete: true } });
+    await settle();
+  }
+  assert.equal(played.length, 0);
+  assert.deepEqual(playing, []);
+  assert.deepEqual(recorded, []);
+  assert.equal(logs.filter((line) => line.startsWith("SKIP (no reply")).length, 3);
+  assert.equal(logs.filter((line) => line.startsWith("REPLY")).length, 0);
+
+  // The reply after them is played as usual.
+  server.onmessage(audioMessage(4_800));
+  server.onmessage(wordsMessage("呼んだ？"));
+  await settle();
+  assert.equal(played.length, 1);
+  conversation.stop();
+});
+
+test("live conversation plays a short reply whose words come after all of its sound", async () => {
+  const { fake, recorded, played, conversation } = createConversationHarness();
+  await settle();
+  const server = fake.connections[0]!.callbacks;
+  server.onmessage(audioMessage(4_800));
+  server.onmessage({ serverContent: { generationComplete: true } });
+  await settle();
+  assert.equal(played.length, 0);
+  server.onmessage(wordsMessage("うん。"));
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await settle();
+  await settle();
+  assert.equal(played.length, 1);
+  assert.equal(played[0]!.ended, true);
+  assert.equal(played[0]!.bytes, DISCORD_OUTPUT_FRAME_BYTES * 6);
+  assert.deepEqual(recorded, [{ role: "ai", speaker: "ノア", text: "うん。" }]);
+  conversation.stop();
+});
+
+test("live conversation stops holding a reply back once it is too long to be a stray sound", async () => {
+  const { fake, logs, played, conversation } = createConversationHarness();
+  await settle();
+  const server = fake.connections[0]!.callbacks;
+  // 0.5 seconds at a time, with no text at all.
+  server.onmessage(audioMessage(24_000));
+  server.onmessage(audioMessage(24_000));
+  await settle();
+  assert.equal(played.length, 0);
+  server.onmessage(audioMessage(24_000));
+  await settle();
+  assert.equal(played.length, 1);
+  assert.ok(logs.some((line) => /^SPEAK started held=\d+\.\d\ds \(long\)$/.test(line)));
+  assert.equal(saysSomething("…。 \u200b"), false);
+  assert.equal(saysSomething("4"), true);
+  conversation.stop();
 });
 
 test("voice mode defaults to the pipeline and rejects unknown values", () => {
