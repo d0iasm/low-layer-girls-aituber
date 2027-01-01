@@ -46,6 +46,9 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 const HAND = { pictures: ["palm", "back", "side", "edge", "halfpalm", "halfback"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: { side: 0.8, edge: 0.4 }, flat: [0.28, 0.4], half: [0.52, 0.65], under: 4, quick: 6, inside: 10, tuck: 8, base: 90, out: 5 };
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
 const ARM_CHANGE = [0.01, 0.6];
+// Between which parts of the half width of the sleeve at the elbow, from its middle, the cloth in
+// the crook of an elbow that is not yet creased is kept: the line along its edge.
+const CROOK_LINE = [0.7, 0.9];
 // At which part of that change the held-out drawing takes the place of the hanging one.
 const ARM_SWAP = 0.3;
 // The line along the side of the hanging sleeve that is toward the body, which the illustration
@@ -53,7 +56,7 @@ const ARM_SWAP = 0.3;
 // by what part of that change it is there in full, or (`up`, `bend`) between which angles of the
 // upper arm from how it hangs, and of the elbow from how it is bent there. `strip`: how far below the elbow the drawing
 // has a line of its own on that side, and how far in from the end of the picture it may be.
-const SIDE_LINE = { wide: 1.25, below: 24, colour: [52, 36, 96], by: 0.003, up: [0.01, 0.02], bend: [0.07, 0.14], strip: [34, 12] };
+const SIDE_LINE = { wide: 1.25, below: 24, colour: [52, 36, 96], by: 0.003, up: [0.01, 0.02], bend: [0.07, 0.14], gap: 8, taper: 14, strip: [34, 12] };
 // and between these bends of the elbow, measured from how the arm hangs
 const BEND_CHANGE = [0.25, 0.9];
 // Where the edges of the arm are measured while it changes: steps along the arm, in the units of
@@ -544,17 +547,28 @@ export class Avatar2DView {
       // (this picture is of that line alone, drawn over the sleeve)
       const kept = new Uint8Array(width * height);
       const wide = Math.round(SIDE_LINE.wide * perUnit);
-      for (let y = Math.round((arm.shoulder[1] - box.y + SIDE_LINE.below) * perUnit); y < height; y++) {
+      const from = Math.round((arm.shoulder[1] - box.y + SIDE_LINE.below) * perUnit);
+      const ends = [];
+      const plain = [];
+      for (let y = from; y < height; y++) {
         let end = -1;
         for (let x = side === 1 ? 0 : width - 1; x >= 0 && x < width; x += step) if (data[(y * width + x) * 4 + 3] > 127) { end = x; break; }
-        if (end < 0) continue;
-        let plain = true;
-        for (let n = 1; n <= wide + 2; n++) if (!cloth(end + n * step, y)) plain = false;
-        if (!plain) continue;
+        let cloths = end >= 0;
+        for (let n = 1; cloths && n <= wide + 2; n++) if (!cloth(end + n * step, y)) cloths = false;
+        ends.push(end);
+        plain.push(cloths);
+      }
+      for (let row = 0; row < ends.length; row++) {
+        // (a row between rows that have the line has it too, so the line is whole; and it is
+        // as dark at the soft end of the picture as inside it)
+        const between = plain.slice(Math.max(0, row - SIDE_LINE.gap), row).includes(true) && plain.slice(row + 1, row + 1 + SIDE_LINE.gap).includes(true);
+        if (ends[row] < 0 || !(plain[row] || between)) continue;
         for (let n = 0; n <= wide; n++) {
-          const k = (y * width + end + n * step) * 4;
-          const much = n === wide ? 0.5 : 1;
+          const k = ((from + row) * width + ends[row] + n * step) * 4;
+          // (it begins thin below the armpit, as a drawn line does)
+          const much = (n === wide ? 0.5 : 1) * Math.min(1, (row + 1) / (SIDE_LINE.taper * perUnit));
           for (let c = 0; c < 3; c++) data[k + c] = Math.round(data[k + c] + (SIDE_LINE.colour[c] - data[k + c]) * much);
+          data[k + 3] = 255;
           kept[k >> 2] = 1;
         }
       }
@@ -1748,7 +1762,9 @@ export class Avatar2DView {
         if (set.fade > 0 && through > 0 && through < 1) {
           const inside = (weights.elbowAcross[index] - set.joint.middle) * set.crook;
           // (before the crease is made, only where the upper arm is behind, so nothing is seen through)
-          if (inside > 0) shown = 1 - Math.max(set.crease, set.fade * set.behind) * Math.min(1, 8 * through * (1 - through)) * smooth(set.joint.half * 0.3, set.joint.half * 0.6, inside);
+          // (and not the line along the edge of the sleeve: without it the end of the forearm there is a step with no line)
+          const edge = smooth(set.joint.half * CROOK_LINE[0], set.joint.half * CROOK_LINE[1], inside);
+          if (inside > 0) shown = 1 - Math.max(set.crease, set.fade * set.behind * (1 - edge)) * Math.min(1, 8 * through * (1 - through)) * smooth(set.joint.half * 0.3, set.joint.half * 0.6, inside);
         }
         // Where the sleeve of a raised arm lies over the cloth that the body brings out to it,
         // the two are one cloth: the lower half of the sleeve goes unseen toward the body, so
