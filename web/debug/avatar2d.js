@@ -56,7 +56,7 @@ const ARM_SWAP = 0.3;
 // by what part of that change it is there in full, or (`up`, `bend`) between which angles of the
 // upper arm from how it hangs, and of the elbow from how it is bent there. `strip`: how far below the elbow the drawing
 // has a line of its own on that side, and how far in from the end of the picture it may be.
-const SIDE_LINE = { wide: 1.25, below: 24, colour: [52, 36, 96], by: 0.003, up: [0.01, 0.02], bend: [0.07, 0.14], gap: 8, taper: 14, strip: [34, 12] };
+const SIDE_LINE = { wide: 0.75, below: 24, colour: [52, 36, 96], by: 0.003, up: [0.01, 0.02], bend: [0.07, 0.14], gap: 8, taper: 14, strip: [34, 12] };
 // and between these bends of the elbow, measured from how the arm hangs
 const BEND_CHANGE = [0.25, 0.9];
 // Where the edges of the arm are measured while it changes: steps along the arm, in the units of
@@ -531,7 +531,15 @@ export class Avatar2DView {
         for (let n = 1; end >= 0 && n <= SIDE_LINE.strip[1] * perUnit; n++) {
           const x = end + n * step;
           if (x < 0 || x >= width) break;
-          if (dark(x, y)) { strip = n; break; }
+          if (!dark(x, y)) continue;
+          // (the soft outer side of the line is left with it, so the line keeps its width)
+          strip = n;
+          for (let back = 1; back <= 2 && strip > 1; back++) {
+            const k = (y * width + end + (n - back) * step) * 4;
+            if (data[k] + data[k + 1] + data[k + 2] < 540) strip = n - back;
+            else break;
+          }
+          break;
         }
         ends.push(end);
         strips.push(strip);
@@ -630,12 +638,18 @@ export class Avatar2DView {
       };
       // The outline of the drawing, a point for each unit of meta.json along it. While one drawing
       // of the arm changes into the other, these say where the edge of each is (see deform).
-      const { edge, pixels } = this.trace(name);
-      layer.outline = { rest: edge, weights: weigh(edge) };
+      // (The hanging drawing is traced without the strip of the body beyond the line of its
+      // forearm, which is not drawn once the arm leaves the side: its edge there is that line,
+      // and it is that line which is taken to the edge of the held-out drawing.)
+      // (what is measured from all that is drawn is measured from the drawing as it is)
+      const { edge: whole, pixels } = this.trace(name);
+      const edge = kind === "down" ? this.trace(name, this.withoutHand(name, "down", side, false, true)).edge : whole;
+      layer.outline = { rest: edge, weights: weigh(whole) };
       // where the two edges of the sleeve are at the joint of the elbow, across the arm
       let low = Infinity;
       let high = -Infinity;
-      for (let k = 0; k < edge.length / 2; k++) {
+      // (of the drawing as it is)
+      for (let k = 0; k < whole.length / 2; k++) {
         if (Math.abs(layer.outline.weights.elbowAlong[k]) > 6) continue;
         low = Math.min(low, layer.outline.weights.elbowAcross[k]);
         high = Math.max(high, layer.outline.weights.elbowAcross[k]);
@@ -696,7 +710,7 @@ export class Avatar2DView {
   }
 
   /** The points on the edge of a part and all of its pixels, in the units of meta.json. */
-  trace(name) {
+  trace(name, picture = this.images[name]) {
     const box = this.meta.parts[name];
     const width = Math.round(box.w);
     const height = Math.round(box.h);
@@ -704,7 +718,7 @@ export class Avatar2DView {
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    context.drawImage(this.images[name], 0, 0, width, height);
+    context.drawImage(picture, 0, 0, width, height);
     const { data } = context.getImageData(0, 0, width, height);
     const solid = (x, y) => x >= 0 && y >= 0 && x < width && y < height && data[(y * width + x) * 4 + 3] >= 128;
     const points = [];
@@ -1924,16 +1938,18 @@ export class Avatar2DView {
     };
     for (const name of LAYERS) {
       const layer = this.layers[name];
-      draw(layer);
       // (the line along the side of a hanging sleeve that has left the body comes in over it)
-      if (layer.textures && layer.lined > 0 && (layer.opacity ?? 1) > 0) {
+      const drawn = (layer, from = 0) => {
+        draw(layer, from);
+        if (!layer.textures || !(layer.lined > 0) || (layer.opacity ?? 1) <= 0) return;
         const [texture, opacity] = [layer.texture, layer.opacity];
         layer.texture = layer.textures.lined;
         layer.opacity = layer.lined;
-        draw(layer);
+        draw(layer, from);
         layer.texture = texture;
         layer.opacity = opacity;
-      }
+      };
+      drawn(layer);
       // The hand of an arm is drawn over the drawings of the arm, and the ends of their sleeves
       // again over the hand: the hand comes out of the cuff, and lies over whatever of the arm
       // is behind it.
@@ -1946,7 +1962,7 @@ export class Avatar2DView {
       // (Until the held-out drawing is there in full, the sleeve that is seen is the hanging
       // one, which with a bent elbow lies a little apart from it: the lower half of that sleeve
       // is then drawn over the hand, so none of the forearm of the hand is seen on it.)
-      draw(hanging, (layer.opacity ?? 1) < 1 ? hanging.foreFrom : hanging.cuffFrom);
+      drawn(hanging, (layer.opacity ?? 1) < 1 ? hanging.foreFrom : hanging.cuffFrom);
       draw(layer, layer.cuffFrom);
     }
   }
