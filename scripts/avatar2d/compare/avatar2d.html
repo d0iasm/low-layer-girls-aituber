@@ -17,7 +17,7 @@ window.step = (seconds) => { view.render(pose, seconds); return canvas.toDataURL
 window.still = (right, left) => {
   view.arms[0].angles = [...right];
   view.arms[1].angles = [...left];
-  for (const arm of view.arms) arm.speeds = [0, 0, 0, 0, 0];
+  for (const arm of view.arms) arm.speeds = arm.angles.map(() => 0);
   const move = view.moveArms;
   view.moveArms = () => {};
   view.render(pose, 0.0001);

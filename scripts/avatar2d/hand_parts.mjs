@@ -98,11 +98,14 @@ for (const name of ["palm", "back", "edge", "halfpalm", "halfback"]) {
   const line = Math.round(2.5 * per);
   const wristRow = h - (arm.wrist[1] - box.y) * per;
   const tipRow = h - (arm.tip[1] - box.y) * per;
-  // in each column, what is above the cloth of the cuff and the line round it is the hand
+  const skin = (k) => data[k + 3] > 127 && data[k] > data[k + 2] + 8 && data[k] > 200;
+  // In each column, what is above the cloth of the cuff and the line round it is the hand. The
+  // cloth is looked for from the cuff up as far as the skin: the shade between the fingers has
+  // the colour of the cloth.
   let cuffTop = h;
   const first = new Int32Array(w).fill(-1);
   for (let x = 0; x < w; x++) {
-    for (let y = 0; y < h; y++) if (cloth(4 * (y * w + x))) { first[x] = y; break; }
+    for (let y = h - 1; y >= 0; y--) { const k = 4 * (y * w + x); if (skin(k)) break; if (cloth(k)) first[x] = y; }
     if (first[x] >= 0) cuffTop = Math.min(cuffTop, first[x]);
   }
   for (let x = 0; x < w; x++) {
@@ -112,7 +115,6 @@ for (const name of ["palm", "back", "edge", "halfpalm", "halfback"]) {
   // The soft end of the line round the cuff is left just above that. From a little above it on,
   // a wrist is drawn for the hand, which the standing drawing has inside its cuff: skin between
   // two lines, as wide as the hand is there. The row where that begins is put at BASE.
-  const skin = (k) => data[k + 3] > 127 && data[k] > data[k + 2] + 8 && data[k] > 200;
   // (the lowest row with skin across it, and a little above it)
   let lowest = 0;
   for (let y = 0; y < h; y++) { let count = 0; for (let x = 0; x < w; x++) if (skin(4 * (y * w + x))) count++; if (count > 8 * per) lowest = y; }

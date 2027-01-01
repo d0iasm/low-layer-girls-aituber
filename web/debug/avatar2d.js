@@ -46,6 +46,14 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 const HAND = { pictures: ["palm", "back", "side", "edge", "halfpalm", "halfback"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: { side: 0.8, edge: 0.4 }, flat: [0.28, 0.4], half: [0.52, 0.65], under: 4, quick: 6, inside: 10, tuck: 8, base: 90, out: 5 };
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
 const ARM_CHANGE = [0.01, 0.6];
+// Between which parts of that change the held-out drawing comes in over the hanging one.
+const ARM_FADE = [0.2, 0.4];
+// The line along the side of the hanging sleeve that is toward the body, which the illustration
+// does not have: its width and how far below the shoulder it begins, in units, its colour, and
+// by what part of that change it is there in full, or (`up`, `bend`) between which angles of the
+// upper arm from how it hangs, and of the elbow from how it is bent there. `strip`: how far below the elbow the drawing
+// has a line of its own on that side, and how far in from the end of the picture it may be.
+const SIDE_LINE = { wide: 1.25, below: 24, colour: [52, 36, 96], by: 0.003, up: [0.01, 0.02], bend: [0.07, 0.14], strip: [34, 12] };
 // and between these bends of the elbow, measured from how the arm hangs
 const BEND_CHANGE = [0.25, 0.9];
 // Where the edges of the arm are measured while it changes: steps along the arm, in the units of
@@ -415,7 +423,7 @@ export class Avatar2DView {
       const hanging = ARM_DRAWINGS.find((entry) => entry[0] === name && entry[1] === "down");
       this.layers[name] = {
         rest, positions, texture, count: indices.length, indices,
-        textures: hanging ? { whole: texture, bare: this.texture(this.withoutHand(name, "down", hanging[2]), true) } : null,
+        textures: hanging ? { whole: texture, bare: this.texture(this.withoutHand(name, "down", hanging[2]), true), lined: this.texture(this.withoutHand(name, "down", hanging[2], true), true), away: this.texture(this.withoutHand(name, "down", hanging[2], false, true), true) } : null,
         uvBuffer: buffer(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW),
         positionBuffer: buffer(gl.ARRAY_BUFFER, positions, gl.DYNAMIC_DRAW),
         indexBuffer: buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW),
@@ -463,7 +471,7 @@ export class Avatar2DView {
    * HAND). Past where the cuff begins, only the cloth is kept, and the line round it: what has
    * cloth just before it along the forearm.
    */
-  withoutHand(name, kind, side) {
+  withoutHand(name, kind, side, lined = false, hand = false) {
     const picture = this.images[name];
     const box = this.meta.parts[name];
     const arm = kind === "out" ? this.rig.arm : this.rig.armDown;
@@ -487,15 +495,68 @@ export class Avatar2DView {
       return data[k + 3] >= 128 && data[k + 2] > data[k] + 12 && data[k] + data[k + 1] + data[k + 2] > 450;
     };
     const line = 1.75 * perUnit;
+    // (from the side of the picture that is toward the body, inward)
+    const step = side === 1 ? 1 : -1;
+    const dark = (x, y) => { const k = (y * width + x) * 4; return data[k + 3] > 127 && data[k] + data[k + 1] + data[k + 2] < 400; };
     const gone = [];
-    for (let y = 0; y < height; y++) {
+    for (let y = 0; y < height && !hand; y++) {
       for (let x = 0; x < width; x++) {
         if ((x - elbow[0]) * axis[0] + (y - elbow[1]) * axis[1] < long * 0.6) continue;
         if (cloth(x, y) || cloth(Math.round(x - axis[0] * line), Math.round(y - axis[1] * line)) || cloth(Math.round(x - axis[0] * line * 0.5), Math.round(y - axis[1] * line * 0.5))) continue;
+        // (the line along the forearm on the side of the body runs along the arm: it has cloth beside it)
+        if (kind === "down" && dark(x, y) && cloth(x + step * Math.round(line), y)) continue;
         gone.push((y * width + x) * 4);
       }
     }
     for (const k of gone) data[k] = data[k + 1] = data[k + 2] = data[k + 3] = 0;
+    // The hanging drawing has no line along the side of its sleeve that is toward the body: in
+    // the illustration the sleeve goes over into the body there. An arm that leaves the side is
+    // given that line (see SIDE_LINE), from below the armpit down, wherever the picture ends in cloth.
+    // (Along the forearm the drawing has its line, with a strip of the body beyond it, which was
+    // cut out with the arm: that strip is taken away with the hand, or it would go with the arm.)
+    if (kind === "down") {
+      const first = Math.round(elbow[1] + SIDE_LINE.strip[0] * perUnit);
+      const ends = [];
+      const strips = [];
+      for (let y = first; y < Math.min(height, wrist[1]); y++) {
+        let end = -1;
+        for (let x = side === 1 ? 0 : width - 1; x >= 0 && x < width; x += step) if (data[(y * width + x) * 4 + 3] > 0) { end = x; break; }
+        let strip = 0;
+        for (let n = 1; end >= 0 && n <= SIDE_LINE.strip[1] * perUnit; n++) {
+          const x = end + n * step;
+          if (x < 0 || x >= width) break;
+          if (dark(x, y)) { strip = n; break; }
+        }
+        ends.push(end);
+        strips.push(strip);
+      }
+      // (as wide as in the rows about each row, so a row where the line is faint is not left)
+      for (let row = 0; row < ends.length; row++) {
+        const near = strips.slice(Math.max(0, row - 5), row + 6).sort((one, two) => one - two);
+        const strip = Math.max(strips[row], near[near.length >> 1]);
+        for (let back = 0; back < strip; back++) data[((first + row) * width + ends[row] + back * step) * 4 + 3] = 0;
+      }
+    }
+    if (lined) {
+      // (this picture is of that line alone, drawn over the sleeve)
+      const kept = new Uint8Array(width * height);
+      const wide = Math.round(SIDE_LINE.wide * perUnit);
+      for (let y = Math.round((arm.shoulder[1] - box.y + SIDE_LINE.below) * perUnit); y < height; y++) {
+        let end = -1;
+        for (let x = side === 1 ? 0 : width - 1; x >= 0 && x < width; x += step) if (data[(y * width + x) * 4 + 3] > 127) { end = x; break; }
+        if (end < 0) continue;
+        let plain = true;
+        for (let n = 1; n <= wide + 2; n++) if (!cloth(end + n * step, y)) plain = false;
+        if (!plain) continue;
+        for (let n = 0; n <= wide; n++) {
+          const k = (y * width + end + n * step) * 4;
+          const much = n === wide ? 0.5 : 1;
+          for (let c = 0; c < 3; c++) data[k + c] = Math.round(data[k + c] + (SIDE_LINE.colour[c] - data[k + c]) * much);
+          kept[k >> 2] = 1;
+        }
+      }
+      for (let k = 0; k < kept.length; k++) if (!kept[k]) data[4 * k] = data[4 * k + 1] = data[4 * k + 2] = data[4 * k + 3] = 0;
+    }
     context.putImageData(found, 0, 0);
     return canvas;
   }
@@ -601,6 +662,8 @@ export class Avatar2DView {
       }
       // from which cell on the sleeve is drawn again over the hand (see HAND)
       layer.cuffFrom = 6 * Math.max(0, layer.cells.findIndex((cell) => layer.weights.foreAlong[cell[0]] >= layer.sleeve - HAND.under));
+      // (and from the middle of the forearm, for the hanging drawing while it is the one seen)
+      layer.foreFrom = 6 * Math.max(0, layer.cells.findIndex((cell) => layer.weights.foreAlong[cell[0]] >= layer.sleeve / 2));
       if (kind === "out") {
         // The hand of this arm: where its wrist and its fingertips are in the drawing, which are
         // moved as the drawing is.
@@ -1609,8 +1672,12 @@ export class Avatar2DView {
       const layer = this.layers[name];
       // One drawing is always there in full, so the arm is never seen through: the held-out one
       // comes in over the hanging one, and only then does the hanging one go.
-      layer.opacity = kind === "down" ? 1 - smooth(0.5, 1, change[i]) : smooth(0, 0.5, change[i]);
-      if (layer.opacity <= 0) continue;
+      // (With the elbow bent the two outlines are a little apart, and a drawing that is half
+      // there is seen as a second, fainter outline: so the held-out one comes in within a small
+      // part of the change, ARM_FADE, and the hanging one under it goes at once.)
+      layer.opacity = kind === "down" ? (change[i] < ARM_FADE[1] ? 1 : 0) : smooth(ARM_FADE[0], ARM_FADE[1], change[i]);
+      // (the held-out drawing is placed from the start of the change, for the hand that is held by it)
+      if (layer.opacity <= 0 && !(kind === "out" && change[i] > 0)) continue;
       const { rest, positions, weights } = layer;
       const set = settings(kind, i);
       const changing = change[i] > 0 && change[i] < 1;
@@ -1654,7 +1721,17 @@ export class Avatar2DView {
       // (this one is there in full before that one goes, so that nothing is seen through a hand)
       // (the two are the same hand, so one takes the other's place at once: nothing is seen through either)
       const handIn = change[i] > 0 ? 1 : 0;
-      if (kind === "down") layer.texture = handIn ? layer.textures.bare : layer.textures.whole;
+      if (kind === "down") {
+        // How far the arm has left the side, for the line along its sleeve there (see SIDE_LINE):
+        // it is away before the held-out drawing begins to come in.
+        const arm = this.arms[i];
+        layer.lined = Math.max(
+          smooth(0, SIDE_LINE.by, change[i]),
+          smooth(SIDE_LINE.up[0], SIDE_LINE.up[1], arm.angles[0] - ARM_REST[0]),
+          smooth(SIDE_LINE.bend[0], SIDE_LINE.bend[1], Math.abs(arm.angles[1] - arm.angles[0] - (ARM_REST[1] - ARM_REST[0]))),
+        );
+        layer.texture = handIn ? layer.textures.bare : layer.lined > 0 ? layer.textures.away : layer.textures.whole;
+      }
       if (kind === "out") this.placeHand(i, layer, handIn, delta, now, (positions, k, x, y) => place(positions, k, x, y, shoulderY));
       for (let k = 0; k < rest.length; k += 2) {
         const index = k >> 1;
@@ -1826,15 +1903,28 @@ export class Avatar2DView {
     for (const name of LAYERS) {
       const layer = this.layers[name];
       draw(layer);
+      // (the line along the side of a hanging sleeve that has left the body comes in over it)
+      if (layer.textures && layer.lined > 0 && (layer.opacity ?? 1) > 0) {
+        const [texture, opacity] = [layer.texture, layer.opacity];
+        layer.texture = layer.textures.lined;
+        layer.opacity = layer.lined;
+        draw(layer);
+        layer.texture = texture;
+        layer.opacity = opacity;
+      }
       // The hand of an arm is drawn over the drawings of the arm, and the ends of their sleeves
       // again over the hand: the hand comes out of the cuff, and lies over whatever of the arm
       // is behind it.
-      if (!layer.hand || (layer.opacity ?? 1) <= 0) continue;
+      if (!layer.hand) continue;
       const side = ARM_DRAWINGS.find((entry) => entry[0] === name)[2];
+      if (!this.hands[side].now) continue;
       const hanging = this.layers[ARM_DRAWINGS.find((entry) => entry[1] === "down" && entry[2] === side)[0]];
       draw(this.hands[side].thin);
       draw(this.hands[side].flat);
-      draw(hanging, hanging.cuffFrom);
+      // (Until the held-out drawing is there in full, the sleeve that is seen is the hanging
+      // one, which with a bent elbow lies a little apart from it: the lower half of that sleeve
+      // is then drawn over the hand, so none of the forearm of the hand is seen on it.)
+      draw(hanging, (layer.opacity ?? 1) < 1 ? hanging.foreFrom : hanging.cuffFrom);
       draw(layer, layer.cuffFrom);
     }
   }
