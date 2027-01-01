@@ -65,27 +65,39 @@ const states = [];
   await page.close();
 }
 fs.writeFileSync(`${out}/states.json`, JSON.stringify(states));
+// While a hand is held up (the upper arm above level), its palm is to the viewer.
+{
+  const raised = states.flatMap((state) => state.arms.map((arm, i) => [arm, state.hands[i]])).filter(([arm]) => arm[0] > 1.7);
+  if (raised.length > 0) console.log(`2d: with the upper arm above 1.7, the palm faces the viewer by at least ${Math.min(...raised.map(([, hand]) => hand.palm[2])).toFixed(2)} (1 is straight at the viewer)`);
+}
 
 for (const sample of samples) {
   fs.mkdirSync(`${out}/${sample}`, { recursive: true });
   const page = await open(`/compare/vrm.html?m=${sample}&${query}`);
   await page.evaluate((state) => { window.setArms(state.arms[0], state.arms[1]); window.settle(120); }, states[0]);
-  const apart = { elbow: [], tip: [] };
+  const apart = { elbow: [], tip: [], palm: [], thumb: [] };
   for (const [n, state] of states.entries()) {
-    const { picture, marks } = await page.evaluate(([state, frame]) => {
+    const { picture, marks, hands } = await page.evaluate(([state, frame]) => {
       window.setArms(state.arms[0], state.arms[1]);
       window.settle(2, frame / 2);
       window.setView(...state.view);
-      return { picture: window.shot(), marks: window.marks() };
+      return { picture: window.shot(), marks: window.marks(), hands: window.hands() };
     }, [state, 1 / fps]);
     save(`${out}/${sample}/${numbered(n)}`, picture);
     for (const i of [0, 1]) {
       for (const joint of ["elbow", "tip"]) apart[joint].push(Math.hypot(state.marks[i][joint][0] - marks[i][joint][0], state.marks[i][joint][1] - marks[i][joint][1]));
+      // the angle between the ways the palm and the thumb face on the two, in degrees (the sample gives them as [out, down, toward the viewer])
+      for (const part of ["palm", "thumb"]) {
+        const [a, b] = [state.hands[i][part], hands[i][part]];
+        apart[part].push((Math.acos(Math.min(1, Math.max(-1, a[0] * b[0] - a[1] * b[1] + a[2] * b[2]))) * 180) / Math.PI);
+      }
     }
   }
   await page.close();
-  const told = (values) => `mean ${(values.reduce((a, b) => a + b, 0) / values.length).toFixed(3)}, most ${Math.max(...values).toFixed(3)}`;
+  // (two values a frame, one for each arm)
+  const told = (values) => `mean ${(values.reduce((a, b) => a + b, 0) / values.length).toFixed(3)}, most ${Math.max(...values).toFixed(3)} at ${(Math.floor(values.indexOf(Math.max(...values)) / 2) / fps).toFixed(2)} s`;
   console.log(`${sample}: elbow ${told(apart.elbow)}; fingertips ${told(apart.tip)} (parts of the length of the arm)`);
+  console.log(`${sample}: palm ${told(apart.palm)}; thumb ${told(apart.thumb)} (degrees between the ways they face)`);
 }
 await browser.close();
 server.close();

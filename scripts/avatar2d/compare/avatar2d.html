@@ -30,7 +30,9 @@ window.state = () => {
   const skin = view.skins.down;
   const length = skin.upperLength + skin.foreLength;
   return {
-    arms: view.arms.map((arm) => [arm.angles[0], arm.angles[1], arm.angles[2], view.foreshortening(arm), view.upperSeen(arm)]),
+    arms: view.arms.map((arm) => [arm.angles[0], arm.angles[1], arm.angles[2], view.foreshortening(arm), view.upperSeen(arm), arm.angles[5]]),
+    // the ways the palm and the thumb of each hand face: [out, up, toward the viewer]
+    hands: view.arms.map((arm) => { const { palm, thumb } = view.handTurn(arm); return { palm, thumb }; }),
     // the middle of the view from the middle of the figure, its top from the shoulders, its width
     view: [frame.x + frame.w / 2 - view.rig.center, frame.y - skin.shoulder[1], frame.w],
     // the elbow and the fingertips of each arm: out from the shoulder and down, in parts of the length of the arm
