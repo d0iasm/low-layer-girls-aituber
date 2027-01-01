@@ -53,6 +53,51 @@ export function saysSomething(text: string): boolean {
   return spoken !== "" && !SILENCE_WORDS.some((word) => word.startsWith(spoken));
 }
 
+const JAPANESE_CHARACTERS = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
+const LATIN_WORDS = /\p{Script=Latin}[\p{Script=Latin}'’-]*/gu;
+// A reply without Japanese is short enough to be an answer ("OK", "RISC-V") below this many
+// words; from here on it is the model thinking aloud in English.
+const MAX_FOREIGN_WORDS = 2;
+// What the people said lately, looked through for a reason to answer in English.
+const ENGLISH_CONTEXT_UTTERANCES = 3;
+
+export function hasJapanese(text: string): boolean {
+  return JAPANESE_CHARACTERS.test(text);
+}
+
+function countLatinWords(text: string): number {
+  return (text.match(LATIN_WORDS) ?? []).length;
+}
+
+/**
+ * Whether the people gave a reason to answer in English: they asked for it, or what they said
+ * last was itself English. `utterances` is oldest first.
+ */
+export function expectsEnglish(utterances: readonly string[]): boolean {
+  const said = utterances.filter((text) => text.trim() !== "");
+  if (said.some((text) => /英語|イングリッシュ|english/i.test(text))) {
+    return true;
+  }
+  const last = said.at(-1) ?? "";
+  return !hasJapanese(last) && countLatinWords(last) >= 2;
+}
+
+/**
+ * Whether a reply may start to play while it is still arriving. The AI talks in Japanese, so
+ * its reply shows itself by its first Japanese letter; English alone waits for the end.
+ */
+export function readyToPlay(text: string, englishExpected: boolean): boolean {
+  return saysSomething(text) && (englishExpected || hasJapanese(text));
+}
+
+/** Whether a reply that has all arrived is one to play. */
+export function playableAtEnd(text: string, englishExpected: boolean): boolean {
+  return (
+    saysSomething(text) &&
+    (englishExpected || hasJapanese(text) || countLatinWords(text) <= MAX_FOREIGN_WORDS)
+  );
+}
+
 export interface LiveSystemInstructionInput {
   characterPrompt: string;
   livePrompt: string;
@@ -171,6 +216,11 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
   let outputText = "";
   let outputStartedAt: Date | null = null;
   const recentSpeakers = new Set<string>();
+  // What the people said last, oldest first.
+  const lastInputs: string[] = [];
+  // Whether any of the current reply was handed to the player.
+  let replyPlayed = false;
+  const englishExpected = (): boolean => expectsEnglish([...lastInputs, inputText]);
 
   const quietly = (step: () => void): void => {
     try {
@@ -195,6 +245,10 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     // The model hears one mixed stream, so who spoke is what this side saw on Discord.
     const speaker = recentSpeakers.size === 0 ? "（不明）" : [...recentSpeakers].join("・");
     recentSpeakers.clear();
+    lastInputs.push(text);
+    if (lastInputs.length > ENGLISH_CONTEXT_UTTERANCES) {
+      lastInputs.shift();
+    }
     log("TEXT", `${speaker} ${text}`);
     quietly(() => memory?.record({ role: "user", speaker, text, timestamp }));
   };
@@ -207,8 +261,10 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     if (text === "") {
       return;
     }
-    if (!saysSomething(text)) {
-      // The model chose to stay silent; there is nothing to remember.
+    const played = replyPlayed;
+    replyPlayed = false;
+    if (!played || !saysSomething(text)) {
+      // Nothing of it was heard in the channel, so there is nothing to remember.
       return;
     }
     log("REPLY", interrupted ? `${text}（途中で遮られた）` : text);
@@ -302,7 +358,13 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     // that has all arrived without a word waits for the end of its turn, and is dropped there.
     created.holdTimer = setTimeout(() => {
       created.holdTimer = null;
-      if (!created.released && !created.closed && !created.abort.signal.aborted) {
+      // English that is still coming is not let through here: it is judged at its end.
+      if (
+        !created.released &&
+        !created.closed &&
+        !created.abort.signal.aborted &&
+        (held !== created || countLatinWords(outputText) === 0 || englishExpected())
+      ) {
         release(created, "long");
       }
     }, options.holdMaxMs ?? LIVE_HOLD_MAX_MS);
@@ -328,6 +390,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
       return;
     }
     current.released = true;
+    replyPlayed = true;
     clearHold(current);
     if (held === current) {
       held = null;
@@ -339,7 +402,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
   };
 
   /** The held reply turned out to say nothing: its sound is never played. */
-  const dropHeld = (): void => {
+  const dropHeld = (reason = "sound without words"): void => {
     const current = held;
     held = null;
     if (!current) {
@@ -353,7 +416,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     current.abort.abort("silent");
     current.stream.destroy();
     turns.delete(current);
-    log("SKIP", `(no reply: ${(current.audioMs / 1000).toFixed(2)}s of sound without words)`);
+    log("SKIP", `(no reply: ${(current.audioMs / 1000).toFixed(2)}s of ${reason})`);
   };
 
   const session: LiveSession = createLiveSession({
@@ -394,7 +457,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
       }
       if (!current.released) {
         // The text can come after the sound, so a little sound waits for it.
-        if (saysSomething(outputText)) {
+        if (readyToPlay(outputText, englishExpected())) {
           release(current, "words");
         }
       }
@@ -414,7 +477,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
         outputStartedAt = now();
       }
       outputText += text;
-      if (held && saysSomething(outputText)) {
+      if (held && readyToPlay(outputText, englishExpected())) {
         release(held, "words");
       }
     },
@@ -430,8 +493,12 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     onTurnComplete: () => {
       closeTurn();
       // The text of a short reply may have come after all of its sound, so only now is it
-      // certain that the reply has no words.
-      dropHeld();
+      // certain what the reply says.
+      if (held && playableAtEnd(outputText, englishExpected())) {
+        release(held, "short");
+      } else {
+        dropHeld(saysSomething(outputText) ? "talk that is not Japanese" : undefined);
+      }
       serverTurnOpen = false;
       discardTurn = false;
       flushOutput(false);

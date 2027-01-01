@@ -5,6 +5,9 @@ import { loadConfig, parseVoiceMode } from "./config.js";
 import {
   buildLiveSystemInstruction,
   createLiveConversation,
+  expectsEnglish,
+  playableAtEnd,
+  readyToPlay,
   saysSomething,
 } from "./liveConversation.js";
 import { MIXER_FRAME_BYTES, createLiveMixer } from "./liveMixer.js";
@@ -623,6 +626,91 @@ test("only the letters the AI talks in count as words, and a word for silence do
   for (const text of ["うん", "ノア", "無理だよ", "沈黙は金だね", "4", "OK", "silence is golden", "無言で行くね"]) {
     assert.equal(saysSomething(text), true, text);
   }
+});
+
+const heardMessage = (text: string): LiveMessage => ({
+  serverContent: { inputTranscription: { text } },
+});
+
+test("live conversation drops the model thinking aloud in English, and plays a short answer at its end", async () => {
+  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const { fake, logs, recorded, played, conversation } = createConversationHarness(30);
+  await settle();
+  const server = fake.connections[0]!.callbacks;
+  conversation.pushPcm("1", frame(8_000));
+  server.onmessage(heardMessage("へえ、そうなんだ。それはたいへんだったね。"));
+
+  // Four seconds of it, still arriving when the time is up: English alone is not let through.
+  server.onmessage(audioMessage(96_000));
+  server.onmessage(wordsMessage("To provide the best response, "));
+  await wait(60);
+  server.onmessage(audioMessage(96_000));
+  server.onmessage(wordsMessage("I need to make sure I shouldn't interrupt."));
+  server.onmessage({ serverContent: { generationComplete: true } });
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await settle();
+  assert.equal(played.length, 0);
+  assert.ok(logs.some((line) => /^SKIP \(no reply: 4\.00s of talk that is not Japanese\)$/.test(line)));
+  assert.equal(logs.filter((line) => line.startsWith("REPLY")).length, 0);
+  assert.deepEqual(recorded.map((entry) => entry.role), ["user"]);
+
+  // A short answer in Latin letters is played once it is known to be short.
+  server.onmessage(audioMessage(4_800));
+  server.onmessage(wordsMessage("RISC-V"));
+  await wait(60);
+  assert.equal(played.length, 0);
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await settle();
+  assert.equal(played.length, 1);
+  assert.ok(logs.includes("REPLY RISC-V"));
+
+  // Japanese after a Latin word starts at once.
+  server.onmessage(audioMessage(4_800));
+  server.onmessage(wordsMessage("OK"));
+  await settle();
+  assert.equal(played.length, 1);
+  server.onmessage(wordsMessage("、やってみるね。"));
+  await settle();
+  assert.equal(played.length, 2);
+  server.onmessage({ serverContent: { turnComplete: true } });
+  conversation.stop();
+});
+
+test("live conversation answers in English when it was spoken to in English or asked to", async () => {
+  for (const heard of ["Hey Noa, how are you today?", "ノア、英語で自己紹介して。"]) {
+    const { fake, played, conversation } = createConversationHarness();
+    await settle();
+    const server = fake.connections[0]!.callbacks;
+    server.onmessage(heardMessage(heard));
+    server.onmessage(audioMessage(4_800));
+    server.onmessage(wordsMessage("I'm doing great, thanks for asking."));
+    await settle();
+    assert.equal(played.length, 1, heard);
+    conversation.stop();
+  }
+});
+
+test("a reply shows itself by Japanese, and English alone is judged by its length and the talk", () => {
+  assert.equal(readyToPlay("うん", false), true);
+  assert.equal(readyToPlay("OK", false), false);
+  assert.equal(readyToPlay("OK", true), true);
+  assert.equal(readyToPlay("silence", true), false);
+  assert.equal(readyToPlay("4", false), false);
+  assert.equal(playableAtEnd("OK", false), true);
+  assert.equal(playableAtEnd("4", false), true);
+  assert.equal(playableAtEnd("RISC-V", false), true);
+  assert.equal(playableAtEnd("Sounds good", false), true);
+  assert.equal(playableAtEnd("I shouldn't interrupt.", false), false);
+  assert.equal(playableAtEnd("I shouldn't interrupt.", true), true);
+  assert.equal(playableAtEnd("...", true), false);
+  assert.equal(expectsEnglish(["今日は寒いねえ。"]), false);
+  assert.equal(expectsEnglish(["RISC-V って知ってる？"]), false);
+  assert.equal(expectsEnglish(["OK"]), false);
+  assert.equal(expectsEnglish(["How are you?"]), true);
+  assert.equal(expectsEnglish(["How are you?", "元気だよ"]), false);
+  assert.equal(expectsEnglish(["英語で話して", "うん", ""]), true);
+  assert.equal(expectsEnglish(["Speak English please", "はい", "それで"]), true);
+  assert.equal(expectsEnglish([]), false);
 });
 
 test("voice mode defaults to the pipeline and rejects unknown values", () => {
