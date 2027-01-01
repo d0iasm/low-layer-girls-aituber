@@ -46,8 +46,8 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 const HAND = { pictures: ["palm", "back", "side", "edge", "halfpalm", "halfback"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: { side: 0.8, edge: 0.4 }, flat: [0.28, 0.4], half: [0.52, 0.65], under: 4, quick: 6, inside: 10, tuck: 8, base: 90, out: 5 };
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
 const ARM_CHANGE = [0.01, 0.6];
-// Between which parts of that change the held-out drawing comes in over the hanging one.
-const ARM_FADE = [0.2, 0.4];
+// At which part of that change the held-out drawing takes the place of the hanging one.
+const ARM_SWAP = 0.3;
 // The line along the side of the hanging sleeve that is toward the body, which the illustration
 // does not have: its width and how far below the shoulder it begins, in units, its colour, and
 // by what part of that change it is there in full, or (`up`, `bend`) between which angles of the
@@ -503,8 +503,8 @@ export class Avatar2DView {
       for (let x = 0; x < width; x++) {
         if ((x - elbow[0]) * axis[0] + (y - elbow[1]) * axis[1] < long * 0.6) continue;
         if (cloth(x, y) || cloth(Math.round(x - axis[0] * line), Math.round(y - axis[1] * line)) || cloth(Math.round(x - axis[0] * line * 0.5), Math.round(y - axis[1] * line * 0.5))) continue;
-        // (the line along the forearm on the side of the body runs along the arm: it has cloth beside it)
-        if (kind === "down" && dark(x, y) && cloth(x + step * Math.round(line), y)) continue;
+        // (the lines along the two sides of the hanging forearm run along the arm: they have cloth beside them)
+        if (kind === "down" && y < wrist[1] && dark(x, y) && (cloth(x + Math.round(line), y) || cloth(x - Math.round(line), y))) continue;
         gone.push((y * width + x) * 4);
       }
     }
@@ -1673,9 +1673,9 @@ export class Avatar2DView {
       // One drawing is always there in full, so the arm is never seen through: the held-out one
       // comes in over the hanging one, and only then does the hanging one go.
       // (With the elbow bent the two outlines are a little apart, and a drawing that is half
-      // there is seen as a second, fainter outline: so the held-out one comes in within a small
-      // part of the change, ARM_FADE, and the hanging one under it goes at once.)
-      layer.opacity = kind === "down" ? (change[i] < ARM_FADE[1] ? 1 : 0) : smooth(ARM_FADE[0], ARM_FADE[1], change[i]);
+      // there is seen as a second, fainter outline: so one takes the place of the other at
+      // once, at ARM_SWAP of the change.)
+      layer.opacity = (kind === "down") === (change[i] < ARM_SWAP) ? 1 : 0;
       // (the held-out drawing is placed from the start of the change, for the hand that is held by it)
       if (layer.opacity <= 0 && !(kind === "out" && change[i] > 0)) continue;
       const { rest, positions, weights } = layer;
