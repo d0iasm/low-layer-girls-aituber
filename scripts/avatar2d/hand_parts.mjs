@@ -2,7 +2,8 @@
 //
 //   node scripts/avatar2d/hand_parts.mjs            (needs ImageMagick)
 //
-// handpalm.png, handback.png and handedge.png (seen from the side of the little finger) are cut from the drawings in avatar/2d-src/hands/,
+// handpalm.png, handback.png, handedge.png (seen from the side of the little finger) and the
+// half-open handhalfpalm.png and handhalfback.png are cut from the drawings in avatar/2d-src/hands/,
 // which were drawn on a green ground (the requests are in avatar/2d-src/hands/README.md). All
 // are of the right hand with the fingers pointing up, at the scale of meta.json, on a canvas of
 // SIZE units with the wrist (where the hand leaves the cuff) at WRIST; a piece of the forearm goes on
@@ -47,7 +48,10 @@ const place = (file, picture, top, crease, middle, long = LENGTH, wrist = WRIST[
   magick("-size", `${SIZE[0] * scale}x${SIZE[1] * scale}`, "xc:none", "(", source, "-filter", "Lanczos", "-resize", `${zoom * 100}%`, ")", "-geometry", `+${Math.round(WRIST[0] * scale - middle * zoom)}+${Math.round(wrist * scale - crease * zoom)}`, "-composite", file);
 };
 
-for (const name of ["palm", "back", "edge"]) {
+// (the half-open hands have shorter fingers: they are made as large as the open ones by the
+// width of the wrist, with the wrist at the same place)
+let wristWide = 0;
+for (const name of ["palm", "back", "edge", "halfpalm", "halfback"]) {
   const picture = read(path.join(root, `avatar/2d-src/hands/${name}.jpg`));
   const { w, h, data } = picture;
   // the green ground is taken out, and its colour out of the pixels along the outline
@@ -71,7 +75,9 @@ for (const name of ["palm", "back", "edge"]) {
     const from = Math.min(y, row);
     longer.data.set(data.subarray(from * w * 4, (from + 1) * w * 4), y * w * 4);
   }
-  place(path.join(parts, `hand${name}.png`), longer, box.top, crease, (left + right) / 2);
+  if (name === "palm") wristWide = ((right - left) * LENGTH) / (crease - box.top);
+  const long = name.startsWith("half") ? ((crease - box.top) * wristWide) / (right - left) : LENGTH;
+  place(path.join(parts, `hand${name}.png`), longer, box.top, crease, (left + right) / 2, long);
 }
 
 // The hand seen from the side of the thumb is the hand of the standing drawing, as it hangs from

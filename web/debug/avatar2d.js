@@ -28,7 +28,8 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 // from: the palm, the back, the side of the thumb and the edge of the little finger (see
 // scripts/avatar2d/hand_parts.mjs, which makes the pictures). All are of the avatar's own right
 // hand with the fingers up. `size`: the canvas of a picture in the units of meta.json; `wrist`:
-// where the wrist is on it; `flat`: between which parts of its full width the hand is seen as
+// where the wrist is on it; `half`: between which parts of its
+// full width the half-open hand gives way to the open one; `flat`: between which parts of its full width the hand is seen as
 // the picture from the side and as the flat one made narrower (the two are as wide as each
 // other there); `larger`: how much larger the hand is than in the held-out drawing of the arm
 // (against the forearm, the hands of the sample avatars are 0.46 to 0.59, and that one 0.47);
@@ -42,7 +43,7 @@ const CELL = { legs: 16, body: 4, armrd: 4, armld: 4, armr: 4, arml: 4, face: 4,
 // thumb where the hand leaves the cuff, and `out`: how far past the end of the cuff that row is;
 // `under`: how far before where the cuff begins the sleeve is drawn again over
 // the hand, so that the hand comes out of the cuff.
-const HAND = { pictures: ["palm", "back", "side", "edge"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: { side: 0.8, edge: 0.4 }, flat: [0.28, 0.4], under: 4, quick: 6, inside: 10, tuck: 8, base: 90, out: 5 };
+const HAND = { pictures: ["palm", "back", "side", "edge", "halfpalm", "halfback"], size: [72, 104], wrist: [36, 70], larger: 1.22, thin: { side: 0.8, edge: 0.4 }, flat: [0.28, 0.4], half: [0.52, 0.65], under: 4, quick: 6, inside: 10, tuck: 8, base: 90, out: 5 };
 const ARM_DRAWINGS = [["armrd", "down", 0], ["armld", "down", 1], ["armr", "out", 0], ["arml", "out", 1]];
 const ARM_CHANGE = [0.01, 0.6];
 // and between these bends of the elbow, measured from how the arm hangs
@@ -1732,9 +1733,14 @@ export class Avatar2DView {
     // (One picture takes the place of the other at once, where the two are as wide: a hand of
     // which two pictures are seen through each other is not a hand. It goes back at a smaller
     // width than it came, so it does not go to and fro about one width.)
-    hand.open = still || !hand.was ? Math.abs(thumb) > (HAND.flat[0] + HAND.flat[1]) / 2 : hand.open ? Math.abs(thumb) > HAND.flat[0] : Math.abs(thumb) > HAND.flat[1];
-    const flat = hand.open ? 1 : 0;
     const fromThumb = turned.thumb[2] >= 0;
+    const past = ([back, forth], was) => (still || !hand.was ? Math.abs(thumb) > (back + forth) / 2 : Math.abs(thumb) > (was ? back : forth));
+    hand.open = past(HAND.flat, hand.open);
+    const flat = hand.open ? 1 : 0;
+    // Between the relaxed hand of the standing drawing and the open hand, the hand is seen half
+    // open for a part of the turn (see HAND.half), so the fingers do not open within one picture.
+    hand.wide2 = past(HAND.half, hand.wide2);
+    const half = hand.open && fromThumb && !hand.wide2;
     hand.facing = palm === 0 ? hand.facing ?? 1 : Math.sign(palm);
     // A picture is held by one of its rows at a place on the arm, and is as large whatever the
     // arm does (less as the forearm points toward the viewer, as the hand of the drawing is):
@@ -1769,12 +1775,14 @@ export class Avatar2DView {
     // (the row of a flat picture that is at the joint of the wrist)
     const joint = HAND.wrist[1] + ((HAND.larger - 1) * length) / HAND.larger;
     const tips = HAND.wrist[1] - length;
-    hand.flat.texture = hand.pictures[turned.palm[2] >= 0 ? "palm" : "back"];
+    hand.flat.texture = hand.pictures[(half ? "half" : "") + (turned.palm[2] >= 0 ? "palm" : "back")];
     // (the picture from the side is there in full under the flat one until that is)
     hand.flat.opacity = opacity * flat;
     // how wide the hand is drawn, in parts of the width of the flat pictures
     hand.wide = Math.max(HAND.thin[fromThumb ? "side" : "edge"], Math.abs(thumb));
-    put(hand.flat, (thumb < 0 ? -1 : 1) * hand.wide, tips, tip, joint);
+    // (the half-open picture is drawn as wide as it is, and held by its wrist where that of the open one is)
+    if (half) put(hand.flat, thumb < 0 ? -1 : 1, joint, [tip[0] - along[0] * (joint - tips) * size, tip[1] - along[1] * (joint - tips) * size], joint);
+    else put(hand.flat, (thumb < 0 ? -1 : 1) * hand.wide, tips, tip, joint);
     hand.thin.texture = hand.pictures[fromThumb ? "side" : "edge"];
     hand.thin.opacity = flat < 1 ? opacity : 0;
     if (fromThumb) put(hand.thin, -hand.facing, HAND.base, [cuff[0] + along[0] * HAND.out * size, cuff[1] + along[1] * HAND.out * size], HAND.base);

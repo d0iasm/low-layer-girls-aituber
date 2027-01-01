@@ -1,10 +1,11 @@
 # 2D アバターの手の元画像
 
-`web/debug/avatar2d/hand{palm,back,edge}.png` の元になる画像。`node scripts/avatar2d/hand_parts.mjs` で切り出す。
+`web/debug/avatar2d/hand{palm,back,edge,halfpalm,halfback}.png` の元になる画像。`node scripts/avatar2d/hand_parts.mjs` で切り出す。
 
 - `palm.jpg`: 右手の手のひら側。指先が上、親指が画像の右。
 - `back.jpg`: 右手の裏側。親指が画像の右のまま（表示のときに親指の向きに合わせて左右を反転するので、この向きで使う）。
 - `edge.jpg`: 小指側から真横に見た右手。
+- `halfpalm.jpg`、`halfback.jpg`: 半分開いた右手を、手のひら側と裏側から少し親指側へ回して見たもの。立ち姿の軽く握った手と開いた手の間に挟む。指はそろえて半分曲げ、親指は手に沿わせる。`palm.jpg`（または `back.jpg`）と、切り出した立ち姿の手を参考画像に渡して描かせた。
 
 どれも Gemini の画像モデル（`gemini-3-pro-image`）に、T ポーズと立ち姿のイラストを参考画像として渡して描かせた。依頼の要点は次のとおり。
 
@@ -15,4 +16,4 @@
 
 親指側から見た手（`handside.png`）はここの画像を使わず、立ち姿のイラスト（`armrd.png`）のカフスから出ている手を `hand_parts.mjs` が切り出して作る。腕を体の横から離したときに、立ち姿と同じ手がそのまま続くようにするため。立ち姿のイラストではカフスの中にあって描かれていない手首は、手のいちばん下の行を下へ延ばして描き足している。
 
-描き直すときは、3 枚の手の長さと手首の幅がそろっていることを `hand_parts.mjs` の出力を並べて見る。
+描き直すときは、手の長さと手首の幅がそろっていることを `hand_parts.mjs` の出力を並べて見る。
