@@ -146,6 +146,7 @@ export interface LiveConversationOptions {
   model: string;
   voice: string;
   proactiveAudio: boolean;
+  thinkingBudget?: number | null;
   characterPrompt: string;
   livePrompt: string;
   /** Linear gain of the voice; 1 leaves it as generated. */
@@ -258,9 +259,8 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     outputText = "";
     const timestamp = outputStartedAt ?? now();
     outputStartedAt = null;
-    if (text === "") {
-      return;
-    }
+    // Also put back when there is no text: a reply played without any must not pass its mark
+    // on to the next one, which may be one that was dropped.
     const played = replyPlayed;
     replyPlayed = false;
     if (!played || !saysSomething(text)) {
@@ -424,6 +424,7 @@ export function createLiveConversation(options: LiveConversationOptions): LiveCo
     model: options.model,
     voice: options.voice,
     proactiveAudio: options.proactiveAudio,
+    thinkingBudget: options.thinkingBudget ?? null,
     ...(options.connect ? { connect: options.connect } : {}),
     buildSystemInstruction: () =>
       buildLiveSystemInstruction({

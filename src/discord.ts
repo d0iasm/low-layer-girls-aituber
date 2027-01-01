@@ -1041,6 +1041,7 @@ export async function startBot(config: AppConfig, options: BotOptions = {}): Pro
         model: config.geminiLiveModel,
         voice: config.geminiTtsVoice,
         proactiveAudio: config.geminiLiveProactiveAudio,
+        thinkingBudget: config.geminiLiveThinkingBudget,
         characterPrompt,
         livePrompt,
         volume: config.ttsVolumePercent / 100,

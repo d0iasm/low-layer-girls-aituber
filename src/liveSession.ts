@@ -60,6 +60,11 @@ export interface LiveSessionOptions {
    * 2.5 native audio ones, on the v1alpha API), so it is off unless asked for.
    */
   proactiveAudio?: boolean;
+  /**
+   * Tokens the model may think with before it answers; 0 asks for none. Null leaves the model's
+   * own default, which is also the only choice for models that refuse the setting.
+   */
+  thinkingBudget?: number | null;
   /** Asked for at every connection, so a reconnection carries the current time and memory. */
   buildSystemInstruction: () => string;
   /** Audio of the model's turn: PCM16 mono at `sampleRate`. */
@@ -92,7 +97,7 @@ export interface LiveSession {
 }
 
 export function buildLiveConnectConfig(
-  options: Pick<LiveSessionOptions, "voice" | "proactiveAudio">,
+  options: Pick<LiveSessionOptions, "voice" | "proactiveAudio" | "thinkingBudget">,
   systemInstruction: string,
   resumptionHandle: string | null,
 ): LiveConnectConfig {
@@ -108,6 +113,9 @@ export function buildLiveConnectConfig(
     // Without it a session ends when its context is full (about a quarter of an hour of audio).
     contextWindowCompression: { slidingWindow: {} },
     ...(options.proactiveAudio ? { proactivity: { proactiveAudio: true } } : {}),
+    ...(options.thinkingBudget === null || options.thinkingBudget === undefined
+      ? {}
+      : { thinkingConfig: { thinkingBudget: options.thinkingBudget } }),
   };
 }
 

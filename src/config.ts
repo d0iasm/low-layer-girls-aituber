@@ -54,6 +54,8 @@ export interface AppConfig {
   geminiLiveModel: string;
   /** Lets the live model stay silent when it is not spoken to (only some models take it). */
   geminiLiveProactiveAudio: boolean;
+  /** Tokens the live model may think with before it answers; null leaves the model's default. */
+  geminiLiveThinkingBudget: number | null;
   /** The rules the live model talks by; it takes the place of the reply prompt there. */
   livePromptPath: string;
   geminiModel: string;
@@ -297,6 +299,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     geminiLiveProactiveAudio: ["true", "1"].includes(
       env.GEMINI_LIVE_PROACTIVE_AUDIO?.trim().toLowerCase() ?? "",
     ),
+    geminiLiveThinkingBudget:
+      (env.GEMINI_LIVE_THINKING_BUDGET ?? "").trim() === ""
+        ? null
+        : parseBoundedInt("GEMINI_LIVE_THINKING_BUDGET", env.GEMINI_LIVE_THINKING_BUDGET, 0, 0, 24_576),
     livePromptPath: env.LIVE_PROMPT_PATH?.trim() || DEFAULT_LIVE_PROMPT_PATH,
     geminiModel: model && model.length > 0 ? model : DEFAULT_GEMINI_MODEL,
     geminiReplyModel:

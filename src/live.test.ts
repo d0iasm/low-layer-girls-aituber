@@ -220,6 +220,10 @@ test("live connect config asks for audio, transcripts, resumption and compressio
   const resumed = buildLiveConnectConfig({ voice: "Leda", proactiveAudio: true }, "x", "handle-1");
   assert.deepEqual(resumed.sessionResumption, { handle: "handle-1" });
   assert.deepEqual(resumed.proactivity, { proactiveAudio: true });
+  assert.equal(resumed.thinkingConfig, undefined);
+  assert.deepEqual(buildLiveConnectConfig({ voice: "Leda", thinkingBudget: 0 }, "x", null).thinkingConfig, {
+    thinkingBudget: 0,
+  });
 });
 
 test("live session sends audio and reports what the server says", async () => {
@@ -713,6 +717,45 @@ test("a reply shows itself by Japanese, and English alone is judged by its lengt
   assert.equal(expectsEnglish([]), false);
 });
 
+test("a reply played without any text does not get the next, dropped reply logged and remembered", async () => {
+  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const { fake, logs, recorded, played, conversation } = createConversationHarness(30);
+  await settle();
+  const server = fake.connections[0]!.callbacks;
+
+  // A long reply whose text never comes is played, and leaves nothing to write down.
+  server.onmessage(audioMessage(24_000));
+  await wait(60);
+  assert.equal(played.length, 1);
+  server.onmessage({ serverContent: { generationComplete: true } });
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await settle();
+
+  // The next reply is the model thinking aloud: dropped, so neither logged nor remembered.
+  server.onmessage(audioMessage(96_000));
+  server.onmessage(wordsMessage("I need to make sure I shouldn't interrupt."));
+  server.onmessage({ serverContent: { generationComplete: true } });
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await settle();
+  assert.equal(played.length, 1);
+  assert.equal(logs.filter((line) => line.startsWith("REPLY")).length, 0);
+  assert.deepEqual(recorded, []);
+
+  // The same after an interruption that came before any text.
+  server.onmessage(audioMessage(24_000));
+  await wait(60);
+  assert.equal(played.length, 2);
+  server.onmessage({ serverContent: { interrupted: true } });
+  server.onmessage({ serverContent: { turnComplete: true } });
+  server.onmessage(audioMessage(4_800));
+  server.onmessage(wordsMessage("..."));
+  server.onmessage({ serverContent: { turnComplete: true } });
+  await settle();
+  assert.equal(logs.filter((line) => line.startsWith("REPLY")).length, 0);
+  assert.deepEqual(recorded, []);
+  conversation.stop();
+});
+
 test("voice mode defaults to the pipeline and rejects unknown values", () => {
   const base = { DISCORD_TOKEN: "t", DISCORD_CLIENT_ID: "c", DISCORD_GUILD_ID: "g", GEMINI_API_KEY: "k" };
   const defaults = loadConfig(base);
@@ -720,6 +763,9 @@ test("voice mode defaults to the pipeline and rejects unknown values", () => {
   assert.equal(defaults.geminiLiveModel, "gemini-3.8-live");
   assert.equal(defaults.geminiLiveProactiveAudio, false);
   assert.equal(defaults.livePromptPath, "prompts/live.md");
+  assert.equal(defaults.geminiLiveThinkingBudget, null);
+  assert.equal(loadConfig({ ...base, GEMINI_LIVE_THINKING_BUDGET: "0" }).geminiLiveThinkingBudget, 0);
+  assert.throws(() => loadConfig({ ...base, GEMINI_LIVE_THINKING_BUDGET: "-1" }), /THINKING_BUDGET/);
   const live = loadConfig({
     ...base,
     VOICE_MODE: " Live ",
